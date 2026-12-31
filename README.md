@@ -1,3 +1,10 @@
+<!-- readme:header:start -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/tinker-dark.webp">
+  <img src="docs/readme/tinker-light.webp" alt="Tinker: An embeddable agent harness for Blood." width="1280">
+</picture>
+<!-- readme:header:end -->
+
 # Tinker
 
 An embeddable agent harness for Blood. Use the same tools, permissions, and model adapters in a short-lived assistant or a resumable job.
