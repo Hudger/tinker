@@ -1,3 +1,10 @@
+<!-- readme:header:start -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/readme/tinker-sandbox-dark.webp">
+  <img src="../docs/readme/tinker-sandbox-light.webp" alt="Sandbox: A thin Node bridge to Psychoscript." width="1280">
+</picture>
+<!-- readme:header:end -->
+
 # Tinker sandbox bridge
 
 Thin Node binding around [Psychoscript](https://github.com/anomalyco/psychoscript) `0.22.0`.
