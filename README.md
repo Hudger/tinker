@@ -1,7 +1,7 @@
 <!-- readme:header:start -->
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/tinker-dark.webp">
-  <img src="docs/readme/tinker-light.webp" alt="Tinker: An embeddable agent harness for Blood." width="1280">
+  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/Hudger/tinker/raw/HEAD/docs/readme/tinker-dark.webp">
+  <img src="https://github.com/Hudger/tinker/raw/HEAD/docs/readme/tinker-light.webp" alt="Tinker: An embeddable agent harness for Blood." width="1280">
 </picture>
 <!-- readme:header:end -->
 
