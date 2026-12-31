@@ -38,12 +38,44 @@ priv layer Stop: Extensions {
     fn cancelled(_a: Agent) -> bool { true }
 }
 
+priv layer Veto: Extensions needs { Extensions } {
+    fn event(a: Agent, event: Event) -> Option<str> fails { Error } {
+        if event is .BeforeTool {
+            assert a.phase == .Tool
+            return .Some("Not allowed.")
+        }
+        if event is .AfterTool { name, key, failed } {
+            assert name == "measure" && failed && !key.is_empty()
+            assert a.phase == .Script && a.receipts[0].failed
+        }
+        .None
+    }
+    ..
+}
+
 priv fn plan() -> Definition {
     let tool = Tool { name: "measure", description: "Measure the area.", schema: r#"{"type":"object"}"# }
     Definition {
         model: Model { protocol: .Chat, name: "test" }, mode: .Full,
         plugins: [Plugin { name: "plots", tools: [tool] }],
     }
+}
+
+test "the Full Code Mode preview is bounded without hiding tools from search" {
+    let d = plan()
+    for i in 0..40 {
+        let tool = d.plugins[0].tools[0].clone()
+        tool.name = "measure_$i"
+        d.plugins[0].tools.push(tool)
+    }
+    d.validate()?
+    let prompt = d.system_prompt()
+    assert prompt.contains("Available: measure measure_0 measure_1 ")
+    assert prompt.ends_with(" ...") && !prompt.contains("measure_39")
+    assert !prompt.contains("Measure the area.") && !prompt.contains(d.catalog()[0].schema)
+    assert d.catalog()[40].name == "measure_39"
+    d.mode = .Direct
+    assert d.system_prompt().is_empty() && d.tools().len() == 41
 }
 
 test "Full Code Mode keeps inner calls private, approved and checkpointed" {
@@ -61,6 +93,17 @@ test "Full Code Mode keeps inner calls private, approved and checkpointed" {
         assert a.history.len() == 4 && a.history[2].call_id == "outer"
         assert a.snapshot.is_empty() && a.receipts.is_empty()
         assert (try a.run(.Approve(key))) is .Err(.Conflict)
+    }
+}
+
+test "a before hook may still veto a human-approved nested call without changing plugin state" {
+    provide { Scripted, Interpreter, Veto } {
+        let a = Agent.new(plan(), "user", "plot")?
+        a.run(.Prompt { id: "start", text: "estimate" })?
+        assert a.phase == .Approval
+        let key = a.pending()?.key
+        a.run(.Approve(key))?
+        assert a.answer()? == "Not allowed." && a.states[0].is_empty()
     }
 }
 

@@ -15,17 +15,25 @@ Requires Node `>= 24` (verified with `v26.9.0`).
 ```sh
 cd sandbox
 npm ci                 # installs psychoscript 0.22.0 and acorn 8.16.0 from the lockfile
-npm test               # 31 focused bridge/CLI tests
+npm test
 /usr/bin/node --max-old-space-size=192 -- /abs/path/to/sandbox/run.mjs < request.json
 ```
 
-The process:
+In one-shot mode the process:
 
 1. reads **one** JSON request from stdin (UTF-8, at most 8 MiB),
 2. runs one evaluation step with no ambient host access,
 3. writes **only** one JSON response plus a newline to stdout, and exits `0`
    for every protocol response, including `kind: "error"`. Diagnostics are
    never written to stdout; stderr stays empty.
+
+The Blood host appends `--frames` to use one compact JSON request per line.
+It waits for the matching response before writing another request. Limits
+apply to each frame excluding LF. A partial line at EOF is an error. Each
+frame builds a new interpreter; only the process is reused. Blood can resume
+the next exact snapshot on that process for automatic calls during its first
+five seconds, leaving time in the 10-second process I/O budget. It releases
+the child before waiting for approval and when the driver exits.
 
 It reads no environment variables and resolves `psychoscript` relative to this
 directory, so the caller can use an empty environment and any working
@@ -157,8 +165,11 @@ and no Node globals. Available host-provided names are exactly:
 - `search(query = "")`: synchronous. Returns a fresh array of
   `{name, description, schema, approval}` entries whose name, description, or
   schema JSON contains `query` (case-insensitive substring; empty string
-  returns all tools). `schema` is the parsed JSON object. Non-string queries
-  throw a catchable error. It consumes no receipt.
+  returns all tools). `schema` is the parsed JSON object. It consumes no receipt.
+- `search({query: "", offset: 0, limit: 8})`: the same filter, with pagination.
+  All fields are optional. `offset` counts matching entries, `limit` is 1–25.
+  Returns `{items, remaining, next}`; `next` is `null` or an object suitable
+  for `search(next)`. Invalid queries or ranges throw a catchable error.
 - `console`: inert no-ops. Logs are discarded and never reach stdout.
 - `Bun`, `fetch`: convenience shims built in guest JavaScript over `tools`.
   They require the corresponding canonical tool to be listed; otherwise the
@@ -264,7 +275,7 @@ through Blood's catalog, approval, and receipts.
 
 ## Test coverage
 
-`npm test` runs 31 tests covering: string/JSON results, snapshot calls and
+`npm test` covers string/JSON results, framed requests, snapshot calls and
 resume, sequential and `Promise.all` multi-call flows with full keyed receipt
 history, keyed fresh runs, failed receipts (caught/uncaught), fatal receipt
 mismatches, ignored stale keys, revoked tools on snapshot resume, unknown

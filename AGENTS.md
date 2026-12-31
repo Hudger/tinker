@@ -16,6 +16,7 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
   `Persistent.control`. Approval and resume require the original definition
   and revalidated access.
 - Keep tool policy and I/O in Blood. `sandbox/` only binds Psychoscript.
+  Ship `sandbox/run.mjs` and `native/sandbox.blood` together (`--frames`).
   Interpreter upgrades can invalidate suspended sessions; test resume with
   the pinned build and plan for existing checkpoints before changing it.
 - Use Hudger App's scoped agent grants. Keep endpoint keys, headers, and

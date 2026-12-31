@@ -277,16 +277,26 @@ function makeGlobals(bridge, tools) {
   })
   const searchFn = Host.fn(
     (args) => {
-      const query = args.length === 0 || args[0] === undefined ? "" : args[0]
-      if (typeof query !== "string") throw Host.fail("InvalidArguments", "search(query) requires a string query.")
+      const page = isPlainObject(args[0]) ? args[0] : undefined
+      const query = page ? (page.query ?? "") : (args[0] === undefined ? "" : args[0])
+      if (typeof query !== "string") throw Host.fail("InvalidArguments", "search requires a string query.")
+      const offset = page?.offset ?? 0
+      const limit = page ? (page.limit ?? 8) : tools.length
+      if (page && (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 25)) {
+        throw Host.fail("InvalidArguments", "Use a nonnegative offset and a limit of 1–25.")
+      }
       const needle = query.toLowerCase()
-      const result = []
+      const items = []
+      let count = 0
       for (const tool of tools) {
         if (needle.length === 0 || tool.searchable.includes(needle)) {
-          result.push({ name: tool.name, description: tool.description, schema: tool.schema, approval: tool.approval })
+          if (count++ < offset || items.length >= limit) continue
+          items.push({ name: tool.name, description: tool.description, schema: tool.schema, approval: tool.approval })
         }
       }
-      return result
+      if (!page) return items
+      const remaining = Math.max(0, count - offset - items.length)
+      return { items, remaining, next: remaining ? { query, limit, offset: offset + items.length } : null }
     },
     { type: "sync" },
   )
