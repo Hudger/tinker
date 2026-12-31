@@ -1,6 +1,6 @@
 # Tinker
 
-Follow [Hudger's workspace guide](../AGENTS.md) in a Hudger checkout.
+In a Hudger workspace, also follow the parent `AGENTS.md`.
 Tinker is an embeddable Blood harness, not an account service or a web server.
 
 ## Boundaries
