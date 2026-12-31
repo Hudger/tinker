@@ -1,5 +1,5 @@
 import { test } from 'node:test'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { mkdtemp, readFile, writeFile, symlink, stat } from 'node:fs/promises'
@@ -118,4 +118,37 @@ test('untrusted code sees only the catalog; traversal and symlinks denied', asyn
   await symlink(join(home, 'secret'), join(dir, 'link'))
   await symlink(home, join(dir, 'linked'))
   assert.deepEqual(JSON.parse(await cli('agent', 'read')), [3, 'undefined', 'read_file'])
+})
+
+test('a killed model attempt releases the writer and resumes the same turn', {timeout: 20000}, async t => {
+  const {promise: received, resolve} = Promise.withResolvers()
+  let requests = 0
+  const {env, cli, home} = await fixture(t, (_, body, res) => {
+    requests++
+    assert.equal(body.messages.filter(m => m.role === 'user').length, 1)
+    if (requests === 1) { resolve(res); return }
+    return answer('resumed')
+  })
+  const args = ['persistent', 'one', 'prompt', 'turn', 'hello']
+  const child = spawn('target/tinker', args, {env, stdio: 'ignore'})
+  const closed = once(child, 'close')
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+  })
+  const response = await Promise.race([
+    received, closed.then(() => { throw Error('agent exited before sending the request') })
+  ])
+  try {
+    await assert.rejects(cli(...args), /Busy/)
+    child.kill('SIGKILL')
+    assert.equal((await closed)[1], 'SIGKILL')
+  } finally {
+    response.end('{}')
+  }
+  const saved = JSON.parse(await readFile(join(home, 'local.one.json'), 'utf8'))
+  const agent = JSON.parse(saved.payload)
+  assert.equal(agent.attempts, 1)
+  assert.equal(agent.phase, 'Requesting')
+  assert.equal(await cli('persistent', 'one', 'resume'), 'resumed')
+  assert.equal(requests, 2)
 })
