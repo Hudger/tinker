@@ -2,6 +2,7 @@ namespace tinker_cli
 
 priv const HELP: str = """
 Tinker | agent harness
+  tinker model
   tinker plugins
   tinker command PLUGIN:COMMAND '{"key":"value"}'
   tinker agent "prompt"
@@ -12,8 +13,10 @@ Tinker | agent harness
   tinker persistent SESSION reject KEY "observed failure"
   deny, resolve, reject and cancel only record a decision. Use resume to continue.
 
-Set TINKER_MODEL and TINKER_URL (full endpoint), TINKER_API_KEY if needed.
-TINKER_PROTOCOL: chat (default), responses, messages. TINKER_MODE: full (default), direct.
+Default: gpt-6-luna on OpenAI Responses. Set OPENAI_API_KEY.
+1,050,000 context tokens: 922,000 input and 128,000 output. TINKER_MAX_TOKENS caps output.
+Override TINKER_MODEL, TINKER_URL (full endpoint), TINKER_API_KEY.
+TINKER_PROTOCOL: responses (default), chat, messages. TINKER_MODE: full (default), direct.
 TINKER_HOME: private checkpoint directory; TINKER_ENGINE: absolute path to sandbox/run.mjs.
 Optional: TINKER_FILES (dedicated directory), TINKER_WRITE=1, TINKER_ORIGIN (one fetch origin),
 HUDGER_AGENT_TOKEN (read-only by default), TINKER_HUDGER_WRITES=1. Mutations require approval.
@@ -78,12 +81,14 @@ priv fn action(args: Vec<str>) -> tinker.Command fails { tinker.Error } {
 @derive(std.Json)
 priv struct Status {
     phase: str, turn: str, revision: u64, input_tokens: u64, output_tokens: u64,
+    profile: Profile,
     key: str = "", tool: str = "", arguments: str = "",
 }
 
 priv fn status(a: tinker.Agent) -> str fails { tinker.Error } {
     let s = Status {
         phase: "${a.phase}", turn: a.turn(), revision: a.revision,
+        profile: profile(a.definition.model),
         input_tokens: a.input_tokens, output_tokens: a.output_tokens,
     }
     if a.phase is .Approval | .Executing | .Tool {
@@ -127,6 +132,11 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
         std.sys.Stdio.write_out("$HELP\n")?
         return
     }
+    if args.len() == 1 && args[0] == "model" {
+        let selected = selected_model(env("TINKER_URL", ""))?
+        std.sys.Stdio.write_out("${std.json.encode(profile(selected))}\n")?
+        return
+    }
     if args.len() == 1 && args[0] == "plugins" {
         std.sys.Stdio.write_out("${registry()?.inventory()?}\n")?
         return
@@ -154,24 +164,12 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
         return
     }
     let modules = registry()?
-    let protocol: tinker.Protocol = match env("TINKER_PROTOCOL", "chat") {
-        "chat" => .Chat, "responses" => .Responses, "messages" => .Messages,
-        _ => fail tinker.Error.InvalidConfig,
-    }
+    let configured = env("TINKER_URL", "")
+    let model = selected_model(configured)?
+    let endpoint = endpoint_for(model.protocol, configured)?
     let mode: tinker.Mode = match env("TINKER_MODE", "full") {
         "full" => .Full, "direct" => .Direct, _ => fail tinker.Error.InvalidConfig,
     }
-    let headers = std.json.decode<Vec<tinker.native.Header>>(env("TINKER_HEADERS", "[]")) catch {
-        std.json.Bad => fail tinker.Error.InvalidConfig,
-    }
-    let url = env("TINKER_URL", "")
-    if url.is_empty() { fail tinker.Error.InvalidConfig }
-    let endpoint = tinker.native.Endpoint {
-        url: url.clone(), key: env("TINKER_API_KEY", ""), headers,
-        allow_http: env("TINKER_ALLOW_HTTP", "") == "1",
-    }
-    let max_tokens = std.num.parse_u64(env("TINKER_MAX_TOKENS", "4096")) catch { _ => fail tinker.Error.InvalidConfig }
-    let model = tinker.Model { protocol, name: env("TINKER_MODEL", ""), max_tokens }
     let plugins: Vec<tinker.Plugin> = []
     let executable = std.sys.Process.self_path()?
     let bin = std.path.parent(executable) catch { NotFound => fail tinker.Error.InvalidConfig }
@@ -205,7 +203,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
     }
     if !grant.endpoint.key.is_empty() { plugins.push(grant.discover()?) }
     // Bind the session to its destinations and MCP grant, without persisting them.
-    let routing: Vec<str> = [url, root.clone(), grant.endpoint.url.clone(), grant.endpoint.key.clone()]
+    let routing: Vec<str> = [endpoint.url.clone(), root.clone(), grant.endpoint.url.clone(), grant.endpoint.key.clone()]
     let route = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(routing))))
     let definition = tinker.Definition {
         model, route, mode, plugins, system: env("TINKER_SYSTEM", "You are a helpful assistant."),

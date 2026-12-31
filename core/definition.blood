@@ -15,7 +15,7 @@ pub struct Plugin {
 
 @derive(std.Eq, std.Json)
 pub struct Definition {
-    model: Model,
+    model: Model = Model.luna(),
     mode: Mode = .Direct,
     system: str = "",
     plugins: Vec<Plugin> = [],
@@ -36,8 +36,8 @@ pub fn valid_id(id: str) -> bool {
 }
 
 pub fn Definition.validate(d: Definition) fails { Error } {
-    if d.model.name.trim().is_empty() || d.route.trim().is_empty() ||
-        (d.model.protocol == .Messages && d.model.max_tokens == 0) ||
+    d.model.validate()?
+    if d.route.trim().is_empty() ||
         d.max_rounds == 0 || d.max_attempts == 0 || d.max_calls == 0 {
         fail .InvalidConfig
     }

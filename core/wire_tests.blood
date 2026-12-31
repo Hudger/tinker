@@ -4,6 +4,34 @@ priv fn test_model(protocol: Protocol) -> Model {
     Model { protocol: protocol, name: "test-model", max_tokens: 128 }
 }
 
+test "Luna defaults to Responses with distinct input and output budgets" {
+    let d = Definition {}
+    assert d.model == Model.luna()
+    assert d.model.name == "gpt-6-luna" && d.model.protocol == .Responses
+    let .Some(limits) = d.model.limits() else { fail Error.InvalidConfig }
+    assert limits.context_window == 1050000 && limits.max_input_tokens == 922000
+    assert d.model.max_tokens == 128000
+    let body = std.json.Value.parse(request_body(d.model, "", [], [test_tool()])?)?
+    assert body.get("max_output_tokens")?.as_u64() == .Some(128000)
+    assert body.get_view("context_window").is_none() && body.get_view("max_tokens").is_none()
+    d.model.max_tokens += 1
+    assert (try d.validate()) is .Err(.InvalidConfig)
+    assert (try request_body(d.model, "", [], [])) is .Err(.InvalidConfig)
+    assert test_model(.Chat).limits().is_none()
+}
+
+test "Chat overrides use Luna's function-calling fields only for Luna" {
+    let model = Model.luna()
+    model.protocol = .Chat
+    let body = std.json.Value.parse(request_body(model, "", [], [test_tool()])?)?
+    assert body.get("reasoning_effort")?.as_str() == .Some("none")
+    assert body.get("max_completion_tokens")?.as_u64() == .Some(128000)
+    assert body.get_view("max_tokens").is_none()
+    let custom = std.json.Value.parse(request_body(test_model(.Chat), "", [], [test_tool()])?)?
+    assert custom.get_view("reasoning_effort").is_none()
+    assert custom.get("max_tokens")?.as_u64() == .Some(128)
+}
+
 priv fn test_tool() -> Tool {
     Tool {
         name: "lookup",

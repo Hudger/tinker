@@ -1,0 +1,64 @@
+namespace tinker_cli
+
+// Keep conventional compatible routes working when the protocol isn't set.
+priv fn protocol_for(url: str) -> str {
+    if url.is_empty() { return "responses" }
+    let parsed = std.url.parse(url) catch { std.Malformed => return "responses" }
+    let path = parsed.path
+    if path.ends_with("/") { path = path[..path.len()-1].clone() }
+    if path.ends_with("/chat/completions") || path.ends_with("/chat") { return "chat" }
+    if path.ends_with("/messages") { return "messages" }
+    "responses"
+}
+
+priv fn selected_model(url: str) -> tinker.Model needs { std.sys.Env } fails { tinker.Error } {
+    let protocol: tinker.Protocol = match env("TINKER_PROTOCOL", protocol_for(url)) {
+        "chat" => .Chat, "responses" => .Responses, "messages" => .Messages,
+        _ => fail .InvalidConfig,
+    }
+    let fallback = if protocol == .Messages { "" } else { tinker.LUNA }
+    let model = tinker.Model { protocol, name: env("TINKER_MODEL", fallback) }
+    if model.limits() is .Some(limits) { model.max_tokens = limits.max_output_tokens }
+    if std.sys.Env.var("TINKER_MAX_TOKENS") is .Some(value) {
+        model.max_tokens = std.num.parse_u64(value) catch { _ => fail .InvalidConfig }
+    }
+    model.validate()?
+    model
+}
+
+priv fn endpoint_for(protocol: tinker.Protocol, configured: str) -> tinker.native.Endpoint
+    needs { std.sys.Env } fails { tinker.Error } {
+    let url = if !configured.is_empty() { configured.clone() } else {
+        match protocol {
+            .Responses => tinker.native.OPENAI_RESPONSES,
+            .Chat => tinker.native.OPENAI_CHAT,
+            .Messages => fail .InvalidConfig,
+        }
+    }
+    // Never forward the ambient OpenAI credential to a compatible gateway.
+    let openai = url == tinker.native.OPENAI_RESPONSES || url == tinker.native.OPENAI_CHAT
+    let key = std.sys.Env.var("TINKER_API_KEY") ?? if openai { env("OPENAI_API_KEY", "") } else { "" }
+    if openai && key.is_empty() { fail .InvalidConfig }
+    let headers = std.json.decode<Vec<tinker.native.Header>>(env("TINKER_HEADERS", "[]")) catch {
+        std.json.Bad => fail .InvalidConfig,
+    }
+    tinker.native.Endpoint { url, key, headers, allow_http: env("TINKER_ALLOW_HTTP", "") == "1" }
+}
+
+@derive(std.Json)
+priv struct Profile {
+    model: str, protocol: str, max_output_tokens: u64,
+    context_window: Option<u64> = .None, max_input_tokens: Option<u64> = .None,
+}
+
+priv fn profile(m: tinker.Model) -> Profile {
+    let protocol = match m.protocol {
+        .Chat => "chat", .Responses => "responses", .Messages => "messages",
+    }
+    let selected = Profile { model: m.name.clone(), protocol, max_output_tokens: m.max_tokens }
+    if m.limits() is .Some(limits) {
+        selected.context_window = .Some(limits.context_window)
+        selected.max_input_tokens = .Some(limits.max_input_tokens)
+    }
+    selected
+}

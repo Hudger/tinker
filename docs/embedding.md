@@ -15,22 +15,21 @@ You can instead use Blood's Git dependency source with the same pinned revision 
 
 ## Run a turn
 
-The host derives `owner` from its authenticated principal. Assign `session` within that owner's scope. Both are identifiers, not bearer credentials. For an app using `std.sys.Host`, the following is the central call:
+The host derives `owner` from its authenticated principal. Assign `session` within that owner's scope. Both are identifiers, not bearer credentials. `tinker.Definition {}` defaults to `tinker.Model.luna()` on Responses. `definition.model.limits()` supplies the provider's input, output and context limits, or `.None` for an unknown model. For an app using `std.sys.Host`, the following is the central call:
 
 ```blood
 let definition = tinker.Definition {
-    model: tinker.Model { protocol: .Messages, name: model_name },
-    route: "my-trusted-gateway-v1",
+    route: "openai-responses",
     system: "Help estimate lawn care.",
 }
-let endpoint = tinker.native.Endpoint { url: provider_url, key: api_key }
+let endpoint = tinker.native.Endpoint.openai(api_key)
 let agent = tinker.Agent.new(definition, owner, session)?
 provide { tinker.native.Http(endpoint), tinker.Empty } {
     agent.run(.Prompt { id: request_id, text: prompt })?
 }
 ```
 
-For persistent execution, replace `Agent.new` and `agent.run` with:
+For a compatible alternative, set `definition.model` explicitly, e.g. `tinker.Model { protocol: .Messages, name: model_name }`, and use `tinker.native.Endpoint { url: provider_url, key: api_key }` with a distinct route. Explicit model records keep a 4,096-token output default; `Model.luna()` sets Luna's 128,000-token maximum. For persistent execution, replace `Agent.new` and `agent.run` with:
 
 ```blood
 let store = tinker.native.Persistent { directory: private_dir, owner, session }
