@@ -10,11 +10,41 @@ pub enum Error {
 @derive(Copy, std.Eq, std.Json)
 pub enum Protocol { Chat, Responses, Messages }
 
+pub const LUNA: str = "gpt-6-luna"
+
+/// Provider token limits per request, not cumulative session usage.
+@derive(Copy, std.Eq, std.Json)
+pub struct TokenLimits {
+    context_window: u64,
+    max_input_tokens: u64,
+    max_output_tokens: u64,
+}
+
+pub const LUNA_LIMITS: TokenLimits = TokenLimits {
+    context_window: 1050000, max_input_tokens: 922000, max_output_tokens: 128000,
+}
+
 @derive(std.Eq, std.Json)
 pub struct Model {
     protocol: Protocol,
     name: str,
     max_tokens: u64 = 4096,
+}
+
+pub fn Model.luna() -> Model {
+    Model { protocol: .Responses, name: LUNA, max_tokens: LUNA_LIMITS.max_output_tokens }
+}
+
+pub fn Model.limits(m: Model) -> Option<TokenLimits> {
+    if m.name == LUNA && m.protocol != .Messages { return .Some(LUNA_LIMITS) }
+    .None
+}
+
+pub fn Model.validate(m: Model) fails { Error } {
+    if m.name.trim().is_empty() || (m.protocol == .Messages && m.max_tokens == 0) { fail .InvalidConfig }
+    if m.limits() is .Some(limits) {
+        if m.max_tokens > limits.max_output_tokens { fail .InvalidConfig }
+    }
 }
 
 @derive(std.Eq, std.Json)

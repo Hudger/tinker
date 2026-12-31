@@ -84,12 +84,7 @@ priv fn validate_message(message: Message) fails { Error } {
 }
 
 priv fn validate_request(model: Model, history: Vec<Message>, tools: Vec<Tool>) fails { Error } {
-    if model.name.is_empty() {
-        fail .InvalidConfig
-    }
-    if model.protocol is .Messages && model.max_tokens == 0 {
-        fail .InvalidConfig
-    }
+    model.validate()?
     for message in history {
         validate_message(message)?
     }
@@ -157,9 +152,12 @@ priv fn chat_request(model: Model, system: str, history: Vec<Message>, tools: Ve
     }
     w.end_array()
     if model.max_tokens > 0 {
-        w.field_u64("max_tokens", model.max_tokens)
+        let field = if model.name == LUNA { "max_completion_tokens" } else { "max_tokens" }
+        w.field_u64(field, model.max_tokens)
     }
     if !tools.is_empty() {
+        // Luna's Chat Completions adapter permits function calls only at none.
+        if model.name == LUNA { w.field_str("reasoning_effort", "none") }
         w.key("tools")
         w.begin_array()
         for tool in tools {

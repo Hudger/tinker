@@ -6,6 +6,8 @@
 
 An embeddable agent harness for Blood. Use the same tools, permissions, and model adapters in a short-lived assistant or a resumable job.
 
+The default model is **[GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)** (`gpt-6-luna`) on the OpenAI **Responses API**, with a **1,050,000-token context window**.
+
 | Runner | Lifetime | Use it for |
 | --- | --- | --- |
 | `tinker.Agent` | In memory. Reuse the instance for follow-up prompts. | An app assistant, a test, a one-shot CLI request |
@@ -24,6 +26,7 @@ blood pkg fetch
 npm ci --prefix sandbox --ignore-scripts
 mkdir -p target
 blood build tinker_cli.main --dev -o target/tinker
+target/tinker model
 blood build example.main --dev -o target/demo
 target/demo
 target/demo sandbox/run.mjs
@@ -52,12 +55,9 @@ The command prints `1200` offline. With a model configured, `lawn_area` is now a
 
 ### Talk to a model
 
-Set the **complete** URL, including the route and any API version. The following assumes an existing local server with the named model installed:
+Set `OPENAI_API_KEY` in your environment or secret manager. No model, protocol, or URL configuration is required for Luna. `target/tinker model` shows the selected profile offline, without printing credentials or calling the provider.
 
 ```sh
-export TINKER_URL=http://127.0.0.1:11434/v1/chat/completions
-export TINKER_MODEL=qwen3:0.6b
-export TINKER_PROTOCOL=chat
 target/tinker agent 'What is 12 times 15?'
 
 export TINKER_HOME="$HOME/.local/state/tinker"
@@ -68,13 +68,35 @@ target/tinker persistent estimate42 status
 
 `agent` starts fresh on each CLI invocation. Persistent prompts take a caller-chosen turn ID; reuse it and the same text to retry the latest prompt. Use a new ID for the next turn. `resume` takes no prompt. IDs use 1–64 ASCII letters, digits, `_` or `-`.
 
+| Luna limit | Tokens per request |
+| --- | ---: |
+| Context window | 1,050,000 |
+| Maximum input | 922,000 |
+| Maximum output, including reasoning | 128,000 |
+
+The provider counts tokens and enforces the window. Tinker sends the conversation and tools without silently dropping older turns. `TINKER_MAX_TOKENS` controls **output**, not context. Set it to `8192` for a smaller reply budget. The CLI defaults to 128,000 for Luna and 4,096 for other models. `0` omits the output cap on OpenAI-compatible endpoints. `persistent … status` reports the saved profile and cumulative session usage, not the number of tokens in the current request.
+
+### Other models and endpoints
+
+Set `TINKER_URL` to the complete endpoint including the route and any API version. `TINKER_PROTOCOL` overrides route detection. Without it, `/chat` and `/chat/completions` select Chat Completions, `/messages` selects Messages, and other routes use Responses. For example, with a compatible local server:
+
+```sh
+TINKER_PROTOCOL=chat TINKER_MODEL=your-local-model \
+  TINKER_URL=http://127.0.0.1:11434/v1/chat/completions \
+  target/tinker agent 'What is 12 times 15?'
+```
+
 | `TINKER_PROTOCOL` | Example URL | Default authentication when `TINKER_API_KEY` is set |
 | --- | --- | --- |
-| `chat` (default) | `https://api.openai.com/v1/chat/completions` | Bearer |
-| `responses` | `https://api.openai.com/v1/responses` | Bearer; stateless input with `store:false` |
+| `responses` (default) | `https://api.openai.com/v1/responses` | Bearer; stateless input with `store:false` |
+| `chat` | `https://api.openai.com/v1/chat/completions` | Bearer |
 | `messages` | `https://api.anthropic.com/v1/messages` | `x-api-key` and `anthropic-version: 2023-06-01` |
 
-Supply credentials through your environment or secret manager. `TINKER_HEADERS` is a JSON array of `{name,value}` overrides, useful for gateways. `TINKER_SYSTEM` sets instructions. `TINKER_MAX_TOKENS` defaults to 4096; set `0` to omit the limit for OpenAI-compatible endpoints that reject `max_tokens`. `TINKER_MODE=direct` disables Code Mode and needs no Node installation. Full mode is the CLI default; the library defaults to `.Direct` until the host installs an engine.
+`TINKER_API_KEY` takes precedence. Tinker uses `OPENAI_API_KEY` only for the two exact OpenAI URLs above, never as a fallback for gateways. For Messages, set both `TINKER_MODEL` and `TINKER_URL`. Luna's optional Chat Completions mode uses `reasoning_effort: "none"` with tools. Responses keeps the provider's default reasoning behavior.
+
+`TINKER_HEADERS` is a JSON array of `{name,value}` overrides, useful for gateways. `TINKER_SYSTEM` sets instructions. `TINKER_MODE=direct` disables Code Mode and needs no Node installation. Full mode is the CLI default; the library defaults to `.Direct` until the host installs an engine.
+
+**Upgrading an existing session?** Keep the original protocol, endpoint, model and output cap. For an older Chat gateway without a conventional path, explicitly set `TINKER_PROTOCOL=chat`. A changed definition returns `Conflict` instead of switching providers mid-turn.
 
 Adapters use non-streaming JSON for text, multiple function calls, results, and token counts. Use a tool-capable model for tools. Streaming-only endpoints, images, and vendor-specific reasoning history are not implemented. The native transport uses system TLS, HTTPS or loopback HTTP, no redirects or proxies, an 8 MiB body limit, and a 120-second default timeout. For a trusted private model server only, `TINKER_ALLOW_HTTP=1` permits non-loopback HTTP; credentials and prompts then travel unencrypted. Apps can also use the pure codecs with their own transport.
 

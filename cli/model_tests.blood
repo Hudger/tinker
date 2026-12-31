@@ -1,0 +1,19 @@
+namespace tinker_cli
+
+test "default endpoint is OpenAI Responses and ambient keys stay on the exact OpenAI routes" {
+    let vars = std.sys.EnvMap.empty().set("OPENAI_API_KEY", "sentinel")?
+    provide { std.sys.Env.Fixed(move vars) } {
+        let model = selected_model("")?
+        let endpoint = endpoint_for(model.protocol, "")?
+        assert model == tinker.Model.luna()
+        assert endpoint.url == "https://api.openai.com/v1/responses"
+        assert endpoint.key == "sentinel"
+        assert tinker.native.Endpoint.openai("key").url == endpoint.url
+        assert endpoint_for(.Chat, "")?.url == "https://api.openai.com/v1/chat/completions"
+        assert endpoint_for(.Responses, "https://api.openai.com.example.org/v1/responses")?.key.is_empty()
+        assert endpoint_for(.Responses, "http://127.0.0.1:8800/v1/responses")?.key.is_empty()
+        assert (try endpoint_for(.Messages, "")) is .Err(.InvalidConfig)
+        assert selected_model("https://chat")?.protocol == .Responses
+        assert selected_model("https://gateway.test/v1/chat/completions/?deployment=custom")?.protocol == .Chat
+    }
+}

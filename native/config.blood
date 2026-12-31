@@ -1,5 +1,8 @@
 namespace tinker.native
 
+pub const OPENAI_RESPONSES: str = "https://api.openai.com/v1/responses"
+pub const OPENAI_CHAT: str = "https://api.openai.com/v1/chat/completions"
+
 @derive(std.Json)
 pub struct Header { name: str, value: str }
 
@@ -11,4 +14,8 @@ pub struct Endpoint {
     timeout_seconds: u64 = 120,
     /// Explicitly opt in only for a trusted, private HTTP service.
     allow_http: bool = false,
+}
+
+pub fn Endpoint.openai(key: str) -> Endpoint {
+    Endpoint { url: OPENAI_RESPONSES, key: key.clone() }
 }
