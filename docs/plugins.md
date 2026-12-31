@@ -106,7 +106,7 @@ Events are synchronous, **not a durable queue**. Before hooks can run again on a
 
 ### State and recovery
 
-`tool(request)` receives only that plugin's previous `request.state` plus its own call arguments and identifiers. Return `ToolReply { text, state: .Some(next) }` to replace the state with the receipt. Omit `state` to leave it unchanged. The invocation key, not the line number, is the idempotency key for external effects. Return `failed: true` only for a known failure. A missing, oversized or malformed tool response after dispatch requires [reconciliation](../README.md#stop-approve-recover), never a blind retry.
+`tool(request)` receives only that plugin's previous `request.state` plus its own call arguments and identifiers. Return `ToolReply { text, state: .Some(next) }` to replace the state with the receipt. Omit `state` to leave it unchanged. The invocation key, not the line number, is the idempotency key for external effects. Return `failed: true` only for a known failure. A missing, oversized or malformed tool response after dispatch requires [reconciliation](cli.md#stop-approve-recover), never a blind retry.
 
 Tinker binds persistent sessions to the enabled plugin definitions, manifest and executable digests, and effective approvals. Keep old builds available to finish a pending session. If they change, `Conflict` prevents resuming under the replacement. Start a new session for upgrades; there is no automatic state migration. A digest identifies the build, not its publisher.
 

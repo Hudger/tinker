@@ -60,7 +60,7 @@ Use [installable plugins](plugins.md) for separately distributed executables wit
 
 ## Hudger MCP
 
-Tinker consumes the existing [Hudger App](https://github.com/Hudger/hudger-app) stateless MCP endpoint. It does not start another account system or HTTP server. Create a scoped agent grant in Account. Never pass a password, web cookie or native token. The CLI uses `HUDGER_AGENT_TOKEN`, optional `HUDGER_MCP_URL` (default `https://app.hudger.com/api/mcp`), and `TINKER_HUDGER_WRITES=1` to opt into available writes. The selected endpoint must be trusted to receive this credential.
+The optional Hudger integration connects to the app’s stateless MCP endpoint. You don’t need a Hudger account to run Tinker or build a plugin. It does not start another account system or HTTP server. Create a scoped agent grant in Account. Never pass a password, web cookie or native token. The CLI uses `HUDGER_AGENT_TOKEN`, optional `HUDGER_MCP_URL` (default `https://app.hudger.com/api/mcp`), and `TINKER_HUDGER_WRITES=1` to opt into available writes. The selected endpoint must be trusted to receive this credential.
 
 In Blood, build a `tinker.native.Grant { endpoint, writes }`, add `grant.discover()?` to the definition and wrap `tinker.Empty` with `tinker.native.Hudger(grant)`. Keep separate owner-scoped stores and bind the definition's `route` to the authenticated integration and provider destination. Revalidate discovery on each run. The CLI binds sessions to the provider URL, file root and MCP destination/grant. Local `TINKER_OWNER` is a namespace for a trusted CLI operator, not authentication.
 
