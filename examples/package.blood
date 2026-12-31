@@ -1,0 +1,5 @@
+Package {
+    name: "example"
+    entry: "example.main"
+    deps: [Dep { name: "tinker" }, Dep { name: "tinker.native", caps: [.Fs, .Process, .Clock] }]
+}

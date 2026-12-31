@@ -1,0 +1,113 @@
+namespace tinker
+
+priv layer Retry: Provider {
+    fn complete(a: Agent) -> Reply fails { Error } {
+        if a.attempts == 1 { fail .RateLimited }
+        Reply { text: "hello" }
+    }
+    fn retry(_n: u64, _e: Error) -> bool { true }
+}
+
+priv layer Offline: Provider {
+    fn complete(_a: Agent) -> Reply fails { Error } { fail .Transport }
+}
+
+priv layer Scripted: Provider {
+    fn complete(a: Agent) -> Reply {
+        if a.rounds > 0 { return Reply { text: a.history[a.history.len() - 1].text.clone() } }
+        Reply { calls: [Call { id: "outer", name: "execute", arguments: r#"{"code":"return await tools.measure({})"}"# }] }
+    }
+}
+
+priv layer Interpreter: Extensions {
+    fn evaluate(p: Script) -> Evaluation {
+        if p.receipts.is_empty() {
+            return Evaluation { kind: "call", name: "measure", arguments: "{}", snapshot: "saved", key: "run:0" }
+        }
+        if p.snapshot == "saved" && p.receipts[0].key == "run:0" {
+            return Evaluation { kind: "done", text: p.receipts[0].text.clone() }
+        }
+        Evaluation { kind: "error", text: "bad resume" }
+    }
+    fn invoke(job: Invocation) -> ToolResult {
+        ToolResult { text: "${job.call.name}:12", state: .Some("12") }
+    }
+}
+
+priv layer Stop: Extensions {
+    fn cancelled(_a: Agent) -> bool { true }
+}
+
+priv fn plan() -> Definition {
+    let tool = Tool { name: "measure", description: "Measure the area.", schema: r#"{"type":"object"}"# }
+    Definition {
+        model: Model { protocol: .Chat, name: "test" }, mode: .Full,
+        plugins: [Plugin { name: "plots", tools: [tool] }],
+    }
+}
+
+test "Full Code Mode keeps inner calls private, approved and checkpointed" {
+    provide { Scripted, Interpreter } {
+        let a = Agent.new(plan(), "user", "plot")?
+        assert a.definition.tools().len() == 1 && a.definition.tools()[0].name == "execute"
+        assert a.definition.catalog()[0].name == "measure"
+        a.run(.Prompt { id: "start", text: "estimate" })?
+        assert a.phase == .Approval && a.snapshot == "saved"
+        let key = a.pending()?.key
+        assert a.pending()?.plugin == "plots"
+        assert a.states[0] == ""
+        a.run(.Approve(key.clone()))?
+        assert a.answer()? == "measure:12" && a.states[0] == "12"
+        assert a.history.len() == 4 && a.history[2].call_id == "outer"
+        assert a.snapshot.is_empty() && a.receipts.is_empty()
+        assert (try a.run(.Approve(key))) is .Err(.Conflict)
+    }
+}
+
+test "attempt budget survives retries and blocks indefinite resumption" {
+    let d = plan()
+    d.max_attempts = 2
+    let a = Agent.new(d, "crew", "one")?
+    provide { Offline, Empty } {
+        assert (try a.run(.Prompt { id: "a", text: "price" })) is .Err(.Transport)
+        assert a.attempts == 1
+        assert (try a.run(.Resume)) is .Err(.Transport)
+        assert (try a.run(.Resume)) is .Err(.Limit)
+        assert a.attempts == 2 && a.history.len() == 1
+        a.run(.Cancel)?
+    }
+    provide { Retry, Empty } {
+        a.run(.Prompt { id: "b", text: "price" })?
+        assert a.answer()? == "hello"
+        assert a.attempts == 0 && a.rounds == 1
+    }
+}
+
+test "host cancellation and turn limits prevent effects" {
+    let d = plan()
+    d.max_rounds = 1
+    let a = Agent.new(d, "owner", "session")?
+    provide { Scripted, Stop } {
+        a.run(.Prompt { id: "one", text: "first" })?
+        assert a.phase == .Cancelled && a.attempts == 0
+    }
+    provide { Scripted, Interpreter } {
+        assert (try a.run(.Prompt { id: "two", text: "next" })) is .Err(.Limit)
+        assert a.history.len() == 2 && a.calls == 0
+    }
+}
+
+test "plugin collisions and unregistered calls fail before dispatch" {
+    let d = plan()
+    let p = d.plugins[0].clone()
+    p.name = "another"
+    d.plugins.push(p)
+    assert (try d.validate()) is .Err(.InvalidConfig)
+    let direct = plan()
+    direct.mode = .Direct
+    let a = Agent.new(direct, "owner", "session")?
+    provide { Scripted, Interpreter } {
+        assert (try a.run(.Prompt { id: "one", text: "run" })) is .Err(.InvalidReply)
+        assert a.history.len() == 1
+    }
+}

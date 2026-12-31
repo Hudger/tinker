@@ -1,0 +1,6 @@
+Package {
+    name: "tinker.native"
+    caps: [.Fs, .Process, .Clock]
+    test_caps: [.Env]
+    deps: [Dep { name: "tinker" }]
+}

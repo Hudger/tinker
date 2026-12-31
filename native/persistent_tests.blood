@@ -1,0 +1,101 @@
+namespace tinker.native
+
+priv fn fixture() -> tinker.Definition {
+    let tool = tinker.Tool {
+        name: "record", description: "Record footage", schema: r#"{"type":"object"}"#,
+    }
+    tinker.Definition {
+        model: tinker.Model { protocol: .Messages, name: "test" },
+        plugins: [tinker.Plugin { name: "crew", tools: [tool], initial_state: "before" }],
+    }
+}
+
+priv layer Planner: tinker.Provider {
+    fn complete(a: tinker.Agent) -> tinker.Reply {
+        if a.rounds > 0 {
+            return tinker.Reply { text: a.history[a.history.len() - 1].text.clone(), input_tokens: 8 }
+        }
+        tinker.Reply { calls: [
+            tinker.Call { id: "a", name: "record", arguments: "{}" },
+            tinker.Call { id: "b", name: "record", arguments: "{}" },
+        ], output_tokens: 5 }
+    }
+}
+
+priv layer Record: tinker.Extensions {
+    fn invoke(job: tinker.Invocation) -> tinker.ToolResult {
+        tinker.ToolResult { text: "recorded ${job.call.id}", state: .Some("after") }
+    }
+}
+
+test "durable batch pauses twice, commits state, rejects stale decisions and isolates owners" {
+    provide { std.sys.Host, Planner, Record } {
+        let dir = std.r#test.TempDir.with_prefix("tinker")?
+        defer dir.close()?
+        let p = Persistent { directory: dir.path(), owner: "one", session: "s" }
+        let d = fixture()
+        let first = p.run(d, .Prompt { id: "task", text: "record" })?
+        assert first.phase == .Approval
+        assert p.load()? == first
+        let key = first.pending()?.key
+        let next = p.run(d, .Approve(key.clone()))?
+        assert next.pending()?.state == "after"
+        assert next.pending()?.call.id == "b"
+        assert (try p.run(d, .Approve(key))) is .Err(.Conflict)
+        assert (try p.run(d, .Prompt { id: "task", text: "other" })) is .Err(.Conflict)
+        assert p.load()? == next
+        let done = p.run(d, .Deny(next.pending()?.key))?
+        assert done.answer()? == "Denied by host."
+        assert done.history[2].text == "recorded a"
+        assert done.history[3].failed
+        assert done.input_tokens == 8 && done.output_tokens == 5
+        assert p.run(d, .Prompt { id: "task", text: "record" })? == done
+        let other = Persistent { directory: dir.path(), owner: "two", session: "s" }
+        assert (try other.run(d, .Resume)) is .Err(.Conflict)
+        std.sys.Fs.write(other.path()?, std.sys.Fs.read(p.path()?)?)?
+        assert (try other.load()) is .Err(.Unauthorized)
+        let changed = fixture()
+        changed.plugins[0].tools[0].approval = false
+        assert (try p.run(changed, .Resume)) is .Err(.Conflict)
+    }
+}
+
+test "uncertain execution blocks replay until reconciled by exact key" {
+    provide { std.sys.Host, Planner, tinker.Empty } {
+        let dir = std.r#test.TempDir.with_prefix("tinker")?
+        defer dir.close()?
+        let p = Persistent { directory: dir.path(), owner: "crew", session: "run" }
+        let d = fixture()
+        let first = p.run(d, .Prompt { id: "order", text: "submit" })?
+        let job = first.pending()?
+        assert (try p.run(d, .Approve(job.key.clone()))) is .Err(.NeedsResolution)
+        assert p.load()?.phase == .Executing
+        assert (try p.run(d, .Resume)) is .Err(.NeedsResolution)
+        assert (try p.run(d, .Cancel)) is .Err(.NeedsResolution)
+        let result = tinker.ToolResult { text: "confirmed" }
+        assert (try p.run(d, .Resolve { key: "wrong", result: result.clone() })) is .Err(.Conflict)
+        let second = p.run(d, .Resolve { key: job.key, result })?
+        assert second.pending()?.call.id == "b"
+        assert second.history[2].text == "confirmed"
+        let stopped = p.run(d, .Cancel)?
+        assert stopped.phase == .Cancelled
+        assert stopped.history[3].failed
+    }
+}
+
+test "exclusive writer, path confinement and corrupt checkpoint fail closed" {
+    provide { std.sys.Host, Planner, Record } {
+        let dir = std.r#test.TempDir.with_prefix("tinker")?
+        defer dir.close()?
+        let p = Persistent { directory: dir.path(), owner: "one", session: "s" }
+        let bad = Persistent { directory: dir.path(), owner: "../two", session: "s" }
+        assert (try bad.path()) is .Err(.InvalidInput)
+        let lock = std.sys.Fs.lock_path(p.path()?)?
+        let outcome = try p.run(fixture(), .Prompt { id: "a", text: "hi" })
+        lock.release()
+        assert outcome is .Err(.Busy)
+        std.sys.write_text(p.path()?, "broken")?
+        assert (try p.run(fixture(), .Prompt { id: "a", text: "hi" })) is .Err(.Corrupt)
+        assert std.sys.Fs.read_text(p.path()?)? == "broken"
+    }
+}

@@ -1,0 +1,14 @@
+namespace tinker.native
+
+@derive(std.Json)
+pub struct Header { name: str, value: str }
+
+/// Complete request URL. Secrets are supplied at runtime, never as part of Agent.
+pub struct Endpoint {
+    url: str,
+    key: str = "",
+    headers: Vec<Header> = [],
+    timeout_seconds: u64 = 120,
+    /// Explicitly opt in only for a trusted, private HTTP service.
+    allow_http: bool = false,
+}

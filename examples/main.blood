@@ -1,0 +1,72 @@
+namespace example
+
+/// A reusable plugin: advertisement, argument decoding, and implementation.
+priv fn estimate() -> tinker.Plugin {
+    tinker.Plugin {
+        name: "estimating",
+        instructions: "Use area for rectangular lawns.",
+        tools: [tinker.Tool {
+            name: "area",
+            description: "Return square feet for a rectangle.",
+            schema: r#"{"type":"object","properties":{"width":{"type":"integer"},"length":{"type":"integer"}},"required":["width","length"],"additionalProperties":false}"#,
+            approval: false,
+        }],
+    }
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Lawn { width: u64, length: u64 }
+
+priv layer Estimating: tinker.Extensions needs { tinker.Extensions } {
+    fn invoke(job: tinker.Invocation) -> tinker.ToolResult fails { tinker.Error } {
+        if job.plugin != "estimating" { return tinker.Extensions.invoke(job)? }
+        if job.call.name != "area" { fail .Unauthorized }
+        let lawn = std.json.decode<Lawn>(job.call.arguments) catch {
+            std.json.Bad => return tinker.ToolResult { text: "Expected width and length.", failed: true },
+        }
+        if lawn.width > 100000 || lawn.length > 100000 {
+            return tinker.ToolResult { text: "Dimensions out of range.", failed: true }
+        }
+        let area = lawn.width * lawn.length
+        tinker.ToolResult { text: "$area", state: .Some("$area") }
+    }
+    ..
+}
+
+/// A deterministic provider so this example runs without credentials.
+/// Replace this layer with tinker.native.Http(endpoint) to use a live model.
+priv layer Demo: tinker.Provider {
+    fn complete(a: tinker.Agent) -> tinker.Reply {
+        if a.rounds > 0 {
+            let result = a.history[a.history.len() - 1]
+            return tinker.Reply { text: "${result.text} sq ft" }
+        }
+        let call = if a.definition.mode == .Full {
+            tinker.Call {
+                id: "1", name: "execute",
+                arguments: r#"{"code":"let sum = 0; for (const width of [20, 10]) sum += await tools.area({width, length:40}); return sum"}"#,
+            }
+        } else {
+            tinker.Call { id: "1", name: "area", arguments: r#"{"width":30,"length":40}"# }
+        }
+        tinker.Reply { calls: [call] }
+    }
+}
+
+pub fn main() fails { tinker.Error, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let d = tinker.Definition {
+            model: tinker.Model { protocol: .Chat, name: "offline" },
+            plugins: [estimate()],
+            mode: if args.is_empty() { .Direct } else { .Full },
+        }
+        let engine = if args.is_empty() { "" } else { std.sys.Fs.resolve(args[0])? }
+        provide { Demo, tinker.Empty, Estimating, tinker.native.CodeMode(engine) } {
+            let agent = tinker.Agent.new(d, "crew", "quote")?
+            agent.run(.Prompt { id: "request1", text: "Find the area of these lawns." })?
+            std.sys.Stdio.write_out("${agent.answer()?}\n")?
+        }
+    }
+}

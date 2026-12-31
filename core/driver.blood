@@ -1,0 +1,131 @@
+namespace tinker
+
+pub service Provider {
+    fn complete(agent: Agent) -> Reply from {} fails { Error }
+    fn retry(_attempt: u64, _error: Error) -> bool { false }
+}
+
+pub service Extensions {
+    fn invoke(_job: Invocation) -> ToolResult from {} fails { Error } { fail .InvalidConfig }
+    fn evaluate(_program: Script) -> Evaluation from {} fails { Error } { fail .InvalidConfig }
+    fn observe(_agent: Agent) {}
+    fn cancelled(_agent: Agent) -> bool { false }
+}
+
+pub layer Empty: Extensions {}
+
+/// Implementations must reject stale revisions and serialize session writers.
+pub service Journal {
+    fn save(agent: Agent) fails { Error }
+}
+
+priv layer Memory: Journal {
+    fn save(_agent: Agent) {}
+}
+
+priv fn commit(mut a: Agent) needs { Journal, Extensions } fails { Error } {
+    a.revision += 1
+    Journal.save(a)?
+    Extensions.observe(a)
+}
+
+priv fn cancel(mut a: Agent) fails { Error } {
+    if a.phase == .Executing { fail .NeedsResolution }
+    if a.phase is .Ready | .Done | .Cancelled { fail .Conflict }
+    while a.phase is .Script | .Tool | .Approval {
+        if a.definition.mode == .Full {
+            end_script(mut a, "Cancelled by host.", true)?
+        } else {
+            add_result(mut a, ToolResult { text: "Cancelled by host.", failed: true })?
+        }
+    }
+    a.phase = .Cancelled
+}
+
+priv fn apply_command(mut a: Agent, command: Command) -> bool fails { Error } {
+    match command {
+        .Prompt { id, text } => return prompt(mut a, id, text)?,
+        .Resume => return false,
+        .Cancel => cancel(mut a)?,
+        .Approve(key) => {
+            if a.phase != .Approval || a.pending()?.key != key { fail .Conflict }
+            a.phase = .Tool
+        },
+        .Deny(key) => {
+            if a.phase != .Approval || a.pending()?.key != key { fail .Conflict }
+            add_result(mut a, ToolResult { text: "Denied by host.", failed: true })?
+        },
+        .Resolve { key, result } => {
+            if a.phase != .Executing || a.pending()?.key != key { fail .Conflict }
+            add_result(mut a, result)?
+        },
+    }
+    true
+}
+
+priv fn accept_reply(mut a: Agent, reply: Reply) fails { Error } {
+    check_reply(a, reply)?
+    a.rounds += 1
+    a.attempts = 0
+    a.calls += reply.calls.len()
+    a.input_tokens += reply.input_tokens
+    a.output_tokens += reply.output_tokens
+    a.history.push(Message { role: .Assistant, text: reply.text.clone(), calls: reply.calls.clone() })
+    if reply.calls.is_empty() { a.phase = .Done } else { select_call(mut a)? }
+}
+
+/// Run until completion, cancellation, approval, or failure. After a journal
+/// error discard this instance and reload the authoritative checkpoint.
+pub fn Agent.drive(mut a: Agent, command: Command) needs { Provider, Extensions, Journal } fails { Error } {
+    if apply_command(mut a, command)? { commit(mut a)? }
+    loop {
+        if a.phase is .Done | .Cancelled | .Approval | .Ready { return }
+        if a.phase == .Executing { fail .NeedsResolution }
+        if Extensions.cancelled(a) {
+            cancel(mut a)?
+            commit(mut a)?
+            return
+        }
+        match a.phase {
+            .Model | .Requesting => {
+                if a.attempts >= a.definition.max_attempts || a.rounds >= a.definition.max_rounds { fail .Limit }
+                a.attempts += 1
+                a.phase = .Requesting
+                commit(mut a)?
+                let reply = Provider.complete(a) catch {
+                    e => {
+                        if a.attempts < a.definition.max_attempts && retryable(e) && Provider.retry(a.attempts, e) {
+                            continue
+                        }
+                        fail e
+                    },
+                }
+                accept_reply(mut a, reply)?
+            },
+            .Script => {
+                let outcome = try { Extensions.evaluate(a.program()?)? } catch {
+                    Error.InvalidInput => Evaluation { kind: "error", text: r#"Expected one argument: {"code":"return search()"}. Use a JavaScript string up to 65536 bytes."# },
+                    _ => ?,
+                }
+                evaluation(mut a, outcome)?
+            },
+            .Tool => {
+                let job = a.pending()?
+                a.phase = .Executing
+                commit(mut a)?
+                let result = Extensions.invoke(job) catch { _ => fail .NeedsResolution }
+                add_result(mut a, result)?
+            },
+            _ => fail .Corrupt,
+        }
+        commit(mut a)?
+    }
+}
+
+priv fn retryable(e: Error) -> bool {
+    e is .RateLimited | .Unavailable | .Timeout | .Transport
+}
+
+pub fn Agent.run(mut a: Agent, command: Command) needs { Provider, Extensions } fails { Error } {
+    provide { Memory } { a.drive(command)? }
+}

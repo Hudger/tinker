@@ -1,0 +1,169 @@
+namespace tinker
+
+@derive(Copy, std.Eq, std.Json, std.Show)
+pub enum Phase { Ready, Model, Requesting, Script, Tool, Approval, Executing, Done, Cancelled }
+
+@derive(std.Eq, std.Json)
+pub struct Turn { id: str, start: u64 }
+
+/// Only the host may create or restore an Agent. Never deserialize it from an end user.
+@derive(std.Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Agent {
+    format: u64,
+    owner: str,
+    session: str,
+    definition: Definition,
+    states: Vec<str>,
+    history: Vec<Message>,
+    turns: Vec<Turn>,
+    phase: Phase,
+    revision: u64,
+    rounds: u64,
+    attempts: u64,
+    calls: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    receipts: Vec<Receipt> = [],
+    snapshot: str = "",
+    nested: Option<Call> = .None,
+}
+
+pub struct Invocation {
+    owner: str,
+    session: str,
+    turn: str,
+    key: str,
+    plugin: str,
+    call: Call,
+    state: str,
+}
+
+pub struct ToolResult {
+    text: str,
+    failed: bool = false,
+    /// Replace this plugin's private state atomically with its result.
+    state: Option<str> = .None,
+}
+
+pub enum Command {
+    Prompt { id: str, text: str },
+    Resume,
+    Approve { key: str },
+    Deny { key: str },
+    Resolve { key: str, result: ToolResult },
+    Cancel,
+}
+
+pub fn Agent.new(definition: Definition, owner: str, session: str) -> Agent fails { Error } {
+    if !valid_id(owner) || !valid_id(session) { fail .InvalidInput }
+    definition.validate()?
+    let states: Vec<str> = []
+    for p in definition.plugins { states.push(p.initial_state.clone()) }
+    Agent {
+        format: 1, definition: definition.clone(), owner: owner.clone(), session: session.clone(),
+        states, history: [], turns: [], phase: .Ready, revision: 0, rounds: 0, attempts: 0,
+        calls: 0, input_tokens: 0, output_tokens: 0,
+    }
+}
+
+pub fn Agent.turn(a: Agent) -> str {
+    if a.turns.is_empty() { return "" }
+    a.turns[a.turns.len() - 1].id.clone()
+}
+
+pub fn Agent.answer(a: Agent) -> str fails { Error } {
+    if a.phase != .Done || a.history.is_empty() { fail .Conflict }
+    a.history[a.history.len() - 1].text.clone()
+}
+
+/// Index of the assistant batch and count of its already recorded results.
+priv fn batch(a: Agent) -> (u64, u64) fails { Error } {
+    let end = a.history.len()
+    let i = end
+    while i > 0 && a.history[i - 1].role == .Tool { i -= 1 }
+    if i == 0 || a.history[i - 1].role != .Assistant { fail .Corrupt }
+    (i - 1, end - i)
+}
+
+pub fn Agent.pending(a: Agent) -> Invocation fails { Error } {
+    if !(a.phase is .Tool | .Approval | .Executing) { fail .Conflict }
+    let (i, cursor) = batch(a)?
+    let .Some(outer) = a.history[i].calls.get_cloned(cursor) else { fail .Corrupt }
+    let call = if a.nested is .Some(inner) { inner.clone() } else { outer }
+    let .Some(b) = binding(a.definition, call.name) else { fail .Corrupt }
+    let .Some(state) = a.states.get_cloned(b.index) else { fail .Corrupt }
+    Invocation {
+        owner: a.owner.clone(), session: a.session.clone(), turn: a.turn(),
+        key: "${a.owner}/${a.session}/$i/$cursor/${a.receipts.len()}",
+        plugin: a.definition.plugins[b.index].name.clone(), call, state,
+    }
+}
+
+priv fn select_call(mut a: Agent) fails { Error } {
+    let (i, cursor) = batch(a)?
+    if a.history[i].calls.len() == cursor {
+        a.phase = .Model
+        return
+    }
+    if a.definition.mode == .Full {
+        a.phase = .Script
+        return
+    }
+    let .Some(call) = a.history[i].calls.get_view(cursor) else { fail .Corrupt }
+    let .Some(b) = binding(a.definition, call.name) else { fail .Corrupt }
+    a.phase = if b.approval { .Approval } else { .Tool }
+}
+
+priv fn add_result(mut a: Agent, result: ToolResult) fails { Error } {
+    let job = a.pending()?
+    if result.state is .Some(state) {
+        let .Some(b) = binding(a.definition, job.call.name) else { fail .Corrupt }
+        a.states[b.index] = state.clone()
+    }
+    if a.nested.is_some() {
+        a.receipts.push(Receipt {
+            key: job.call.id, name: job.call.name, arguments: job.call.arguments, text: result.text.clone(), failed: result.failed,
+        })
+        a.nested = .None
+        a.phase = .Script
+        return
+    }
+    a.history.push(Message { role: .Tool, call_id: job.call.id, text: result.text.clone(), failed: result.failed })
+    select_call(mut a)?
+}
+
+priv fn prompt(mut a: Agent, id: str, text: str) -> bool fails { Error } {
+    if !valid_id(id) || text.trim().is_empty() { fail .InvalidInput }
+    for t in a.turns {
+        if t.id == id {
+            if id == a.turn() && a.history[t.start].text == text { return false }
+            fail .Conflict
+        }
+    }
+    if !(a.phase is .Ready | .Done | .Cancelled) { fail .Conflict }
+    a.turns.push(Turn { id: id.clone(), start: a.history.len() })
+    a.history.push(Message { role: .User, text: text.clone() })
+    a.rounds = 0
+    a.calls = 0
+    a.attempts = 0
+    a.phase = .Model
+    true
+}
+
+priv fn check_reply(a: Agent, reply: Reply) fails { Error } {
+    if reply.calls.is_empty() && reply.text.is_empty() { fail .InvalidReply }
+    if reply.calls.len() > a.definition.max_calls - a.calls ||
+        (!reply.calls.is_empty() && a.rounds + 1 >= a.definition.max_rounds) {
+        fail .Limit
+    }
+    if reply.input_tokens > std.u64.MAX - a.input_tokens ||
+        reply.output_tokens > std.u64.MAX - a.output_tokens { fail .InvalidReply }
+    let ids: Set<str> = Set.new()
+    for call in reply.calls {
+        let known = if a.definition.mode == .Full { call.name == "execute" } else { binding(a.definition, call.name).is_some() }
+        if call.id.trim().is_empty() || !ids.insert(call.id.clone()) || !known { fail .InvalidReply }
+        let args = std.json.Value.parse(call.arguments) catch { std.json.Bad => fail .InvalidReply }
+        if !args.is_object() { fail .InvalidReply }
+    }
+}

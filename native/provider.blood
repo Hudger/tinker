@@ -1,0 +1,19 @@
+namespace tinker.native
+
+/// Install around an agent or a persistent run. Pass the complete API URL.
+pub layer Http(endpoint: Endpoint): tinker.Provider needs { std.sys.Process, std.sys.Clock } {
+    fn complete(agent: tinker.Agent) -> tinker.Reply fails { tinker.Error } {
+        let d = agent.definition
+        let request = tinker.request_body(d.model, d.system_prompt(), agent.history, d.tools())?
+        let body = post(endpoint, d.model.protocol, request)?
+        tinker.parse_reply(d.model.protocol, body)?
+    }
+
+    fn retry(_attempt: u64, error: tinker.Error) -> bool {
+        // Automatically repeat explicit throttling and unavailable responses
+        // only. A timeout may have incurred a charge; require explicit resume.
+        if !(error is .RateLimited | .Unavailable) { return false }
+        std.sys.Clock.sleep(std.time.millis(1000))
+        true
+    }
+}

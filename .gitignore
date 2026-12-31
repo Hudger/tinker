@@ -1,0 +1,5 @@
+/target/
+/.tinker/
+.env
+.env.*
+!/sandbox/package-lock.json

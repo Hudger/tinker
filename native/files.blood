@@ -1,0 +1,167 @@
+namespace tinker.native
+
+priv const PATH_SCHEMA: str = r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#
+
+pub fn files(writable: bool = false) -> tinker.Plugin {
+    let tools: Vec<tinker.Tool> = [
+        tinker.Tool { name: "read_file", description: "Read UTF-8 text in the workspace.", schema: PATH_SCHEMA, approval: false },
+        tinker.Tool { name: "file_exists", description: "Test for a workspace file.", schema: PATH_SCHEMA, approval: false },
+        tinker.Tool {
+            name: "glob", description: "List matching workspace files (* and ** wildcards).", approval: false,
+            schema: r#"{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false}"#,
+        },
+    ]
+    if writable {
+        tools.push(tinker.Tool {
+            name: "write_file", description: "Create or replace UTF-8 text in an existing directory.",
+            schema: r#"{"type":"object","properties":{"path":{"type":"string"},"text":{"type":"string"}},"required":["path","text"],"additionalProperties":false}"#,
+        })
+        tools.push(tinker.Tool {
+            name: "delete_file", description: "Remove a single regular file.", schema: PATH_SCHEMA,
+        })
+    }
+    tinker.Plugin { name: "files", tools }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct FilePath { path: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Write { path: str, text: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Glob { pattern: str }
+
+@derive(std.Json)
+priv struct Matches { paths: Vec<str> }
+
+@derive(std.Json)
+priv struct Text { text: str }
+
+priv fn safe_component(s: str) -> bool {
+    !s.is_empty() && !s.starts_with(".") && !s.contains("\\") && !s.contains(":") && valid_value(s)
+}
+
+/// The host owns the root exclusively. Never walk hidden directories or links.
+priv fn file_path(root: str, relative: str) -> str needs { std.sys.Fs } fails { tinker.Error, std.sys.IoError } {
+    if !std.path.is_abs(root) || relative.len() > 1024 || std.sys.Fs.lstat(root)?.kind != .Dir {
+        fail tinker.Error.Unauthorized
+    }
+    let path = root.clone()
+    let parts = relative.split("/")
+    if parts.is_empty() || parts.len() > 20 { fail tinker.Error.Unauthorized }
+    for i in 0..parts.len() {
+        if !safe_component(parts[i]) { fail tinker.Error.Unauthorized }
+        path = std.path.join(path, parts[i])
+        if i + 1 < parts.len() {
+            if std.sys.Fs.lstat(path)?.kind != .Dir { fail tinker.Error.Unauthorized }
+        } else if std.sys.Fs.exists(path)? {
+            let stat = std.sys.Fs.lstat(path)?
+            if stat.kind != .File || stat.nlink > 1 { fail tinker.Error.Unauthorized }
+        }
+    }
+    path
+}
+
+// Dynamic programming keeps patterns such as **a**a** bounded.
+priv fn matches(pattern: str, path: str) -> bool {
+    let row = Vec.filled(path.len() + 1, false)
+    row[0] = true
+    let i: u64 = 0
+    while i < pattern.len() {
+        let c = pattern.byte(i)
+        i += 1
+        if c == '*' {
+            let recursive = i < pattern.len() && pattern.byte(i) == '*'
+            if recursive { i += 1 }
+            let skip = recursive && i < pattern.len() && pattern.byte(i) == '/'
+            let prior = if skip { row.clone() } else { [] }
+            for j in 0..path.len() {
+                if recursive || path.byte(j) != '/' { row[j + 1] = row[j + 1] || row[j] }
+            }
+            if skip {
+                i += 1
+                for j in 0..path.len() {
+                    row[j + 1] = prior[j + 1] || (row[j + 1] && path.byte(j) == '/')
+                }
+            }
+        } else {
+            let j = path.len()
+            while j > 0 {
+                row[j] = row[j - 1] && c == path.byte(j - 1)
+                j -= 1
+            }
+            row[0] = false
+        }
+    }
+    row[path.len()]
+}
+
+priv fn list_files(root: str, pattern: str) -> str needs { std.sys.Fs } fails { tinker.Error, std.sys.IoError } {
+    if !std.path.is_abs(root) || std.sys.Fs.lstat(root)?.kind != .Dir || pattern.len() > 128 {
+        fail tinker.Error.InvalidInput
+    }
+    let dirs: Vec<str> = [""]
+    let paths: Vec<str> = []
+    let scanned: u64 = 0
+    while (try dirs.pop()).ok() is .Some(prefix) {
+        for entry in std.sys.Fs.list(std.path.join(root, prefix))? {
+            scanned += 1
+            if scanned > 4096 { fail tinker.Error.Limit }
+            if !safe_component(entry.name) { continue }
+            let rel = std.path.join(prefix, entry.name)
+            if rel.len() > 1024 { continue }
+            if entry.kind == .Dir && rel.split("/").len() < 20 { dirs.push(rel.clone()) }
+            if entry.kind == .File && matches(pattern, rel) { paths.push(rel.clone()) }
+        }
+    }
+    paths.sort()
+    std.json.encode(Matches { paths })
+}
+
+priv fn file_call(root: str, writable: bool, call: tinker.Call) -> str
+    needs { std.sys.Fs } fails { tinker.Error, std.sys.IoError, std.json.Bad, std.Malformed } {
+    if call.name == "glob" {
+        return list_files(root, std.json.decode<Glob>(call.arguments)?.pattern)?
+    }
+    if !writable && (call.name == "write_file" || call.name == "delete_file") { fail tinker.Error.Unauthorized }
+    if call.name == "write_file" {
+        let w = std.json.decode<Write>(call.arguments)?
+        if w.text.len() > 1048576 { fail tinker.Error.Limit }
+        let path = file_path(root, w.path)?
+        std.sys.write_text(path, w.text)?
+        return "${w.text.len()}"
+    }
+    let path = file_path(root, std.json.decode<FilePath>(call.arguments)?.path)?
+    if call.name == "read_file" {
+        let text = std.sys.Fs.read_regular_bounded_nofollow(path, 1048576)?.to_str()?
+        return std.json.encode(Text { text })
+    }
+    if call.name == "file_exists" {
+        return if std.sys.Fs.exists(path)? { r#"{"exists":true}"# } else { r#"{"exists":false}"# }
+    }
+    if writable && call.name == "delete_file" {
+        std.sys.Fs.remove(path)?
+        return "true"
+    }
+    fail tinker.Error.Unauthorized
+}
+
+pub layer Files(root: str, writable: bool): tinker.Extensions needs { tinker.Extensions, std.sys.Fs } {
+    fn invoke(job: tinker.Invocation) -> tinker.ToolResult fails { tinker.Error } {
+        if job.plugin != "files" { return tinker.Extensions.invoke(job)? }
+        let text = file_call(root, writable, job.call) catch {
+            std.sys.IoError { .. } => {
+                if job.call.name == "write_file" || job.call.name == "delete_file" { fail .Storage }
+                return tinker.ToolResult { text: "File unavailable.", failed: true }
+            },
+            std.json.Bad { .. } | std.Malformed { .. } => return tinker.ToolResult { text: "Invalid file input.", failed: true },
+            e => return tinker.ToolResult { text: "File operation: $e", failed: true },
+        }
+        tinker.ToolResult { text }
+    }
+    ..
+}

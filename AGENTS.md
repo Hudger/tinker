@@ -1,0 +1,29 @@
+# Tinker
+
+Follow [Hudger's workspace guide](../AGENTS.md) in a Hudger checkout.
+Tinker is an embeddable Blood harness, not an account service or a web server.
+
+## Boundaries
+
+- Keep `core/` host-independent. Both runners use `Agent.drive`; don't fork
+  the loop in `native/` or the CLI. Use [the embedding contract](docs/embedding.md)
+  for the host's provider, extension, and storage responsibilities.
+- Commit before dispatch and before notifying observers. Never replay an
+  uncertain tool effect, invent a receipt, or accept checkpoints from clients.
+  A script's VM keys are local to that script; use the Blood invocation key
+  for external idempotency.
+- Keep tool policy and I/O in Blood. `sandbox/` only binds Psychoscript.
+  Interpreter upgrades can invalidate suspended sessions; test resume with
+  the pinned build and plan for existing checkpoints before changing it.
+- Use Hudger App's scoped agent grants. Keep endpoint keys, headers, and
+  grants out of prompts, snapshots, test fixtures, and process arguments.
+
+## From this root
+
+- Use Blood 0.0.26, Clang 16+, curl and Node 24+. Run `blood pkg fetch`
+  and `npm ci --prefix sandbox --ignore-scripts`.
+- Run `blood check`, `blood lint`, `blood test --engine native`, and
+  `npm test --prefix sandbox`. Rebuild with
+  `mkdir -p target && blood build tinker_cli.main --dev -o target/tinker`
+  before `node --test tests/cli.test.mjs`; the latter exercises the binary
+  on disk, not the current source. See the [README](README.md) for demos.

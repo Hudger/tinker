@@ -1,0 +1,93 @@
+namespace tinker.native
+
+/// Integrates with Hudger's existing stateless, scoped MCP endpoint. The
+/// endpoint and grant belong to the authenticated host, never to the model.
+pub struct Grant {
+    endpoint: Endpoint,
+    writes: bool = false,
+}
+
+@derive(std.Json)
+priv struct RemoteTool {
+    name: str,
+    description: str,
+    inputSchema: std.json.Value,
+}
+
+@derive(std.Json)
+priv struct Catalog { tools: Vec<RemoteTool> }
+
+@derive(std.Json)
+priv struct Rpc {
+    id: u64,
+    jsonrpc: str,
+    result: Option<std.json.Value> = .None,
+    error: Option<std.json.Value> = .None,
+}
+
+@derive(std.Json)
+priv struct Content {
+    isError: bool = false,
+    structuredContent: Option<std.json.Value> = .None,
+}
+
+priv fn available(g: Grant, name: str) -> bool {
+    name == "get_workspace" || (g.writes && (name == "create_property" || name == "create_task" || name == "set_task_status"))
+}
+
+priv fn rpc(g: Grant, body: str) -> std.json.Value needs { std.sys.Process } fails { tinker.Error } {
+    if g.endpoint.key.is_empty() { fail .Unauthorized }
+    let text = post(g.endpoint, .Chat, body)?
+    let envelope = std.json.decode<Rpc>(text) catch { std.json.Bad => fail .InvalidReply }
+    if envelope.id != 1 || envelope.jsonrpc != "2.0" { fail .InvalidReply }
+    if envelope.error.is_some() { fail .Rejected }
+    let .Some(value) = envelope.result else { fail .InvalidReply }
+    value
+}
+
+pub fn Grant.discover(g: Grant) -> tinker.Plugin needs { std.sys.Process } fails { tinker.Error } {
+    let result = rpc(g, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#)?
+    let catalog = std.json.decode<Catalog>(result.encode()) catch { std.json.Bad => fail .InvalidReply }
+    let tools: Vec<tinker.Tool> = []
+    for t in catalog.tools {
+        if available(g, t.name) {
+            tools.push(tinker.Tool {
+                name: t.name.clone(), description: t.description.clone(), schema: t.inputSchema.encode(),
+                approval: t.name != "get_workspace",
+            })
+        }
+    }
+    if tools.is_empty() { fail .Unauthorized }
+    tinker.Plugin { name: "hudger", tools }
+}
+
+priv fn call_tool(g: Grant, call: tinker.Call) -> tinker.ToolResult needs { std.sys.Process } fails { tinker.Error } {
+    if !available(g, call.name) { fail .Unauthorized }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_u64("id", 1)
+    w.field_str("method", "tools/call")
+    w.key("params")
+    w.begin_object()
+    w.field_str("name", call.name)
+    w.field_raw("arguments", call.arguments) catch { std.json.Bad => fail .InvalidInput }
+    w.end_object()
+    w.end_object()
+    let value = rpc(g, w.finish()) catch {
+        tinker.Error.Rejected | tinker.Error.Unauthorized => return tinker.ToolResult { text: "MCP access or arguments rejected.", failed: true },
+        _ => ?,
+    }
+    let content = std.json.decode<Content>(value.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if content.isError { return tinker.ToolResult { text: "MCP tool rejected the request.", failed: true } }
+    let .Some(data) = content.structuredContent else { fail .InvalidReply }
+    tinker.ToolResult { text: data.encode() }
+}
+
+pub layer Hudger(grant: Grant): tinker.Extensions needs { tinker.Extensions, std.sys.Process } {
+    fn invoke(job: tinker.Invocation) -> tinker.ToolResult fails { tinker.Error } {
+        if job.plugin != "hudger" { return tinker.Extensions.invoke(job)? }
+        call_tool(grant, job.call)?
+    }
+    ..
+}

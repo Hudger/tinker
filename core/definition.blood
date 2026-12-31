@@ -1,0 +1,103 @@
+namespace tinker
+
+@derive(Copy, std.Eq, std.Json)
+pub enum Mode { Direct, Full }
+
+/// Serializable extension contract. Supply executable behavior through Extensions.
+@derive(std.Eq, std.Json)
+pub struct Plugin {
+    name: str,
+    version: str = "1",
+    instructions: str = "",
+    tools: Vec<Tool> = [],
+    initial_state: str = "",
+}
+
+@derive(std.Eq, std.Json)
+pub struct Definition {
+    model: Model,
+    mode: Mode = .Direct,
+    system: str = "",
+    plugins: Vec<Plugin> = [],
+    max_rounds: u64 = 16,
+    max_attempts: u64 = 3,
+    max_calls: u64 = 32,
+    /// Public routing identity, not a secret or signed URL.
+    route: str = "default",
+}
+
+pub fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+pub fn Definition.validate(d: Definition) fails { Error } {
+    if d.model.name.trim().is_empty() || d.route.trim().is_empty() ||
+        (d.model.protocol == .Messages && d.model.max_tokens == 0) ||
+        d.max_rounds == 0 || d.max_attempts == 0 || d.max_calls == 0 {
+        fail .InvalidConfig
+    }
+    let plugins: Set<str> = Set.new()
+    let tools: Set<str> = Set.new()
+    for p in d.plugins {
+        if !valid_id(p.name) || !plugins.insert(p.name.clone()) || p.version.is_empty() {
+            fail .InvalidConfig
+        }
+        for t in p.tools {
+            if !valid_id(t.name) || !tools.insert(t.name.clone()) || t.description.trim().is_empty() ||
+                (d.mode == .Full && t.name == "execute") {
+                fail .InvalidConfig
+            }
+            let schema = std.json.Value.parse(t.schema) catch { std.json.Bad => fail .InvalidConfig }
+            let kind = schema.get("type") catch { NotFound => fail .InvalidConfig }
+            if kind.as_str() != .Some("object") { fail .InvalidConfig }
+        }
+    }
+}
+
+pub fn Definition.system_prompt(d: Definition) -> str {
+    let parts: Vec<str> = []
+    if !d.system.is_empty() { parts.push(d.system.clone()) }
+    for p in d.plugins {
+        if !p.instructions.is_empty() { parts.push(p.instructions.clone()) }
+    }
+    if d.mode == .Full {
+        parts.push("Use execute for tools. Write an async JavaScript function body, not a function declaration. Use return search() to discover tools and their schemas; await tools.name({...}) to call one. Return your answer explicitly. No ambient host access. Bun.file, Bun.write, Bun.Glob and fetch require matching tools.")
+    }
+    std.text.join(parts, "\n\n")
+}
+
+pub fn Definition.tools(d: Definition) -> Vec<Tool> {
+    if d.mode == .Full {
+        return [Tool {
+            name: "execute", approval: false,
+            description: "Run isolated JavaScript. Example: return search() or return await tools.lookup({id:1})",
+            schema: r#"{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}"#,
+        }]
+    }
+    d.catalog()
+}
+
+pub fn Definition.catalog(d: Definition) -> Vec<Tool> {
+    let result: Vec<Tool> = []
+    for p in d.plugins {
+        for t in p.tools { result.push(t.clone()) }
+    }
+    result
+}
+
+@derive(Copy)
+priv struct Binding { index: u64, approval: bool }
+
+priv fn binding(d: Definition, name: str) -> Option<Binding> {
+    for index in 0..d.plugins.len() {
+        for t in d.plugins[index].tools {
+            if t.name == name { return .Some(Binding { index, approval: t.approval }) }
+        }
+    }
+    .None
+}

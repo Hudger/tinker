@@ -1,0 +1,53 @@
+namespace tinker
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Error {
+    InvalidConfig, InvalidInput, InvalidReply, Truncated, Conflict, Limit,
+    Unauthorized, Busy, Corrupt, Storage, Transport, Timeout, RateLimited,
+    Unavailable, Rejected, NeedsResolution, Cancelled,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum Protocol { Chat, Responses, Messages }
+
+@derive(std.Eq, std.Json)
+pub struct Model {
+    protocol: Protocol,
+    name: str,
+    max_tokens: u64 = 4096,
+}
+
+@derive(std.Eq, std.Json)
+pub struct Tool {
+    name: str,
+    description: str,
+    schema: str,
+    approval: bool = true,
+}
+
+@derive(std.Eq, std.Json)
+pub struct Call {
+    id: str,
+    name: str,
+    arguments: str,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum Role { User, Assistant, Tool }
+
+@derive(std.Eq, std.Json)
+pub struct Message {
+    role: Role,
+    text: str = "",
+    calls: Vec<Call> = [],
+    call_id: str = "",
+    failed: bool = false,
+}
+
+@derive(std.Eq, std.Json)
+pub struct Reply {
+    text: str = "",
+    calls: Vec<Call> = [],
+    input_tokens: u64 = 0,
+    output_tokens: u64 = 0,
+}

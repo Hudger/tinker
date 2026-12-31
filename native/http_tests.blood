@@ -1,0 +1,40 @@
+namespace tinker.native
+
+test "reject insecure remote URLs and malformed headers" {
+    let bad = try config(Endpoint { url: "http://example.com/" }, .Chat, "{}")
+    assert bad is .Err(.InvalidConfig)
+    let bad2 = try config(Endpoint { url: "https://example.com/", headers: [Header { name: "x-bad\nheader", value: "x" }] }, .Chat, "{}")
+    assert bad2 is .Err(.InvalidConfig)
+    let bad3 = try config(Endpoint { url: "https://example.com/", key: "x\r\nother: y" }, .Messages, "{}")
+    assert bad3 is .Err(.InvalidConfig)
+    let bad4 = try config(Endpoint { url: "file:///etc/passwd" }, .Chat, "{}")
+    assert bad4 is .Err(.InvalidConfig)
+    let bad5 = try config(Endpoint { url: "http://localhost.example.com/" }, .Chat, "{}")
+    assert bad5 is .Err(.InvalidConfig)
+    let private = config(Endpoint { url: "http://model.internal:8080/chat", allow_http: true }, .Chat, "{}")?
+    assert private.contains("http://model.internal:8080/chat")
+}
+
+test "config escapes payload and header overrides default authentication" {
+    let cfg = config(Endpoint { url: "http://127.0.0.1:8080/a", key: "secret", headers: [Header { name: "AUTHORIZATION", value: "custom" }] }, .Chat, "{\"x\":\"a\\b\"}")?
+    assert cfg.contains("data-raw = \"{\\\"x\\\":\\\"a\\\\b\\\"}\"")
+    assert cfg.contains("AUTHORIZATION: custom")
+    assert !cfg.contains("Bearer secret")
+    assert cfg.contains("globoff")
+}
+
+test "messages use api key and version; keyless stays keyless" {
+    let cfg = config(Endpoint { url: "https://example.com", key: "secret" }, .Messages, "{}")?
+    assert cfg.contains("x-api-key: secret")
+    assert cfg.contains("anthropic-version: 2023-06-01")
+    let local = config(Endpoint { url: "http://[::1]:3000" }, .Chat, "{}")?
+    assert !local.contains("Authorization:")
+}
+
+test "status categories are safe and specific" {
+    assert status(401) == .Unauthorized
+    assert status(429) == .RateLimited
+    assert status(503) == .Unavailable
+    assert status(504) == .Timeout
+    assert status(400) == .Rejected
+}

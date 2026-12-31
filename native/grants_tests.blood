@@ -1,0 +1,33 @@
+namespace tinker.native
+
+test "network grant checks exact origin and does not forward privileged headers" {
+    let origin = "https://example.test"
+    let allowed = fetch_config(origin, r#"{"url":"https://example.test/plots","headers":{"Accept":"text/plain"}}"#)?
+    assert allowed.contains("Accept: text/plain")
+    assert !allowed.contains("Authorization")
+    assert (try fetch_config(origin, r#"{"url":"https://example.test.evil.test"}"#)) is .Err(.Unauthorized)
+    assert (try fetch_config(origin, r#"{"url":"https://example.test:5432"}"#)) is .Err(.Unauthorized)
+    assert (try fetch_config(origin, r#"{"url":"https://example.test","headers":{"Host":"elsewhere"}}"#)) is .Err(.Unauthorized)
+    assert (try network("http://example.test")) is .Err(.InvalidConfig)
+}
+
+test "file grant confines reads and refuses writes in read-only mode" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tinker")?
+        defer dir.close()?
+        let root = dir.path()
+        let write = tinker.Call { name: "write_file", id: "x", arguments: r#"{"path":"cost.txt","text":"42"}"# }
+        let disabled = try { file_call(root, false, write)? } catch { tinker.Error.Unauthorized => "denied", _ => ? }
+        assert disabled == "denied" && !std.sys.Fs.exists(dir.join("cost.txt"))?
+        assert file_call(root, true, write)? == "2"
+        let read = tinker.Call { name: "read_file", id: "y", arguments: r#"{"path":"cost.txt"}"# }
+        assert file_call(root, false, read)? == r#"{"text":"42"}"#
+        for name in ["../cost.txt", "/cost.txt", ".env", "a\\b", "s:tmp"] {
+            let outcome = try { file_path(root, name)? } catch { tinker.Error.Unauthorized => "denied", _ => ? }
+            assert outcome == "denied"
+        }
+        assert list_files(root, "**/*.txt")? == r#"{"paths":["cost.txt"]}"#
+        assert matches("**/*.txt", "beds/first.txt")
+        assert !matches("*.txt", "beds/first.txt")
+    }
+}

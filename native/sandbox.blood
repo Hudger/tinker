@@ -1,0 +1,31 @@
+namespace tinker.native
+
+/// A confined Psychoscript VM per program. No API keys, owner data, or hidden
+/// transcript in the child; just the program, its catalog and prior receipts.
+pub fn evaluate(engine: str, program: tinker.Script) -> tinker.Evaluation
+    needs { std.sys.Process } fails { tinker.Error } {
+    if !engine.starts_with("/") { fail .InvalidConfig }
+    let input = std.json.encode(program)
+    if input.len() > 8388608 { fail .Limit }
+    let cmd = std.sys.command("node")
+    cmd.args = ["--max-old-space-size=192", "--", engine.clone()]
+    cmd.timeout_ns = 10000000000
+    cmd.env = .Some([])
+    cmd.stderr = .Null
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => fail .Transport }
+    let sent = try child.write_all(std.bytes.of_str(input))
+    if sent.is_err() {
+        child.abort()
+        fail .Transport
+    }
+    let output = child.close() catch { std.sys.IoError { .. } => fail .Transport }
+    if !(output.status is .Code { code } && code == 0) { fail .Transport }
+    std.json.decode<tinker.Evaluation>(output.stdout) catch { std.json.Bad => fail .InvalidReply }
+}
+
+pub layer CodeMode(engine: str): tinker.Extensions needs { tinker.Extensions, std.sys.Process } {
+    fn evaluate(program: tinker.Script) -> tinker.Evaluation fails { tinker.Error } {
+        evaluate(engine, program)?
+    }
+    ..
+}

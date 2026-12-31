@@ -1,0 +1,55 @@
+namespace tinker.native
+
+/// Each request needs human approval as well as an exact origin grant.
+pub fn network(origin: str) -> tinker.Plugin fails { tinker.Error } {
+    let url = std.url.parse(origin) catch { std.Malformed => fail .InvalidConfig }
+    if url.origin() != origin { fail .InvalidConfig }
+    let _ = config(Endpoint { url: origin.clone() }, .Chat, "", "GET")?
+    tinker.Plugin {
+        name: "network",
+        tools: [tinker.Tool {
+            name: "fetch_url",
+            description: "Fetch UTF-8 from $origin. GET or POST. Only Accept and Content-Type headers.",
+            schema: r#"{"type":"object","properties":{"url":{"type":"string"},"method":{"enum":["GET","POST"]},"body":{"type":"string"},"headers":{"type":"object"}},"required":["url"],"additionalProperties":false}"#,
+        }],
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Fetch {
+    url: str,
+    method: str = "GET",
+    body: str = "",
+    headers: Map<str, str> = Map.new(),
+}
+
+priv fn fetch_config(origin: str, arguments: str) -> str fails { tinker.Error } {
+    let f = std.json.decode<Fetch>(arguments) catch { std.json.Bad => fail .InvalidInput }
+    let url = std.url.parse(f.url) catch { std.Malformed => fail .InvalidInput }
+    if origin.is_empty() || url.origin() != origin || (f.method != "GET" && f.method != "POST") ||
+        (f.method == "GET" && !f.body.is_empty()) { fail .Unauthorized }
+    let headers: Vec<Header> = []
+    for k in f.headers.keys_view() {
+        if !std.text.eq_ignore_ascii_case(k, "accept") && !std.text.eq_ignore_ascii_case(k, "content-type") {
+            fail .Unauthorized
+        }
+        let value = f.headers.get(k) catch { NotFound => fail .InvalidInput }
+        headers.push(Header { name: k.clone(), value })
+    }
+    config(Endpoint { url: url.text, headers }, .Chat, f.body, f.method)?
+}
+
+pub layer Network(origin: str): tinker.Extensions needs { tinker.Extensions, std.sys.Process } {
+    fn invoke(job: tinker.Invocation) -> tinker.ToolResult fails { tinker.Error } {
+        if job.plugin != "network" { return tinker.Extensions.invoke(job)? }
+        if job.call.name != "fetch_url" { fail .Unauthorized }
+        let input = fetch_config(origin, job.call.arguments) catch {
+            e => return tinker.ToolResult { text: "Fetch refused: $e", failed: true },
+        }
+        let response = request(input, 30, true)?
+        if response.text.len() > 1048576 { return tinker.ToolResult { text: "Response too large.", failed: true } }
+        tinker.ToolResult { text: std.json.encode(response) }
+    }
+    ..
+}

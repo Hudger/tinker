@@ -1,0 +1,556 @@
+namespace tinker
+
+priv fn optional_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value.get_view(key) {
+        .Some(field) => .Some(field.to_owned()),
+        .None => .None,
+    }
+}
+
+priv fn required_field(value: std.json.Value, key: str) -> std.json.Value fails { Error } {
+    let .Some(field) = optional_field(value, key) else { fail .InvalidReply }
+    field
+}
+
+priv fn required_element(value: std.json.Value, index: u64) -> std.json.Value fails { Error } {
+    let .Some(element) = value.at_view(index) else { fail .InvalidReply }
+    element.to_owned()
+}
+
+priv fn required_string(value: std.json.Value, key: str) -> str fails { Error } {
+    let field = required_field(value, key)?
+    let .Some(text) = field.as_str() else { fail .InvalidReply }
+    text
+}
+
+priv fn nullable_string(value: std.json.Value, key: str) -> str fails { Error } {
+    let .Some(field) = optional_field(value, key) else { return "" }
+    if field.is_null() {
+        return ""
+    }
+    let .Some(text) = field.as_str() else { fail .InvalidReply }
+    text
+}
+
+priv fn required_u64(value: std.json.Value, key: str) -> u64 fails { Error } {
+    let field = required_field(value, key)?
+    let .Some(number) = field.as_u64() else { fail .InvalidReply }
+    number
+}
+
+priv fn object_json(text: str) -> Option<std.json.Value> {
+    let value = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None }
+    if value.is_object() { .Some(value) } else { .None }
+}
+
+priv fn validate_call(call: Call) fails { Error } {
+    if call.id.is_empty() || call.name.is_empty() || object_json(call.arguments).is_none() {
+        fail .InvalidInput
+    }
+}
+
+priv fn validate_tool(tool: Tool) fails { Error } {
+    if tool.name.is_empty() {
+        fail .InvalidConfig
+    }
+    let .Some(schema) = object_json(tool.schema) else { fail .InvalidConfig }
+    let .Some(kind) = optional_field(schema, "type") else { fail .InvalidConfig }
+    if kind.as_str() != .Some("object") {
+        fail .InvalidConfig
+    }
+}
+
+priv fn validate_message(message: Message) fails { Error } {
+    match message.role {
+        .User => {
+            if !message.calls.is_empty() || !message.call_id.is_empty() || message.failed {
+                fail .InvalidInput
+            }
+        }
+        .Assistant => {
+            if !message.call_id.is_empty() || message.failed {
+                fail .InvalidInput
+            }
+            for call in message.calls {
+                validate_call(call)?
+            }
+        }
+        .Tool => {
+            if message.call_id.is_empty() || !message.calls.is_empty() {
+                fail .InvalidInput
+            }
+        }
+    }
+}
+
+priv fn validate_request(model: Model, history: Vec<Message>, tools: Vec<Tool>) fails { Error } {
+    if model.name.is_empty() {
+        fail .InvalidConfig
+    }
+    if model.protocol is .Messages && model.max_tokens == 0 {
+        fail .InvalidConfig
+    }
+    for message in history {
+        validate_message(message)?
+    }
+    for tool in tools {
+        validate_tool(tool)?
+    }
+}
+
+priv fn write_schema(mut w: std.json.Writer, name: str, schema: str) fails { Error } {
+    w.field_raw(name, schema) catch { std.json.Bad { .. } => fail .InvalidConfig }
+}
+
+priv fn write_input(mut w: std.json.Writer, arguments: str) fails { Error } {
+    w.field_raw("input", arguments) catch { std.json.Bad { .. } => fail .InvalidInput }
+}
+
+priv fn write_chat_call(mut w: std.json.Writer, call: Call) {
+    w.begin_object()
+    w.field_str("id", call.id)
+    w.field_str("type", "function")
+    w.key("function")
+    w.begin_object()
+    w.field_str("name", call.name)
+    w.field_str("arguments", call.arguments)
+    w.end_object()
+    w.end_object()
+}
+
+priv fn chat_request(model: Model, system: str, history: Vec<Message>, tools: Vec<Tool>) -> str fails { Error } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.name)
+    w.key("messages")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("role", "system")
+    w.field_str("content", system)
+    w.end_object()
+    for message in history {
+        w.begin_object()
+        match message.role {
+            .User => {
+                w.field_str("role", "user")
+                w.field_str("content", message.text)
+            }
+            .Assistant => {
+                w.field_str("role", "assistant")
+                w.field_str("content", message.text)
+                if !message.calls.is_empty() {
+                    w.key("tool_calls")
+                    w.begin_array()
+                    for call in message.calls {
+                        write_chat_call(mut w, call)
+                    }
+                    w.end_array()
+                }
+            }
+            .Tool => {
+                w.field_str("role", "tool")
+                w.field_str("tool_call_id", message.call_id)
+                w.field_str("content", message.text)
+            }
+        }
+        w.end_object()
+    }
+    w.end_array()
+    if model.max_tokens > 0 {
+        w.field_u64("max_tokens", model.max_tokens)
+    }
+    if !tools.is_empty() {
+        w.key("tools")
+        w.begin_array()
+        for tool in tools {
+            w.begin_object()
+            w.field_str("type", "function")
+            w.key("function")
+            w.begin_object()
+            w.field_str("name", tool.name)
+            w.field_str("description", tool.description)
+            write_schema(mut w, "parameters", tool.schema)?
+            w.end_object()
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn write_responses_call(mut w: std.json.Writer, call: Call) {
+    w.begin_object()
+    w.field_str("type", "function_call")
+    w.field_str("call_id", call.id)
+    w.field_str("name", call.name)
+    w.field_str("arguments", call.arguments)
+    w.end_object()
+}
+
+priv fn write_responses_assistant(mut w: std.json.Writer, message: Message) {
+    if !message.text.is_empty() || message.calls.is_empty() {
+        w.begin_object()
+        w.field_str("type", "message")
+        w.field_str("role", "assistant")
+        w.field_str("status", "completed")
+        w.key("content")
+        w.begin_array()
+        w.begin_object()
+        w.field_str("type", "output_text")
+        w.field_str("text", message.text)
+        w.key("annotations")
+        w.begin_array()
+        w.end_array()
+        w.end_object()
+        w.end_array()
+        w.end_object()
+    }
+    for call in message.calls {
+        write_responses_call(mut w, call)
+    }
+}
+
+priv fn responses_request(model: Model, system: str, history: Vec<Message>, tools: Vec<Tool>) -> str fails { Error } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.name)
+    w.field_str("instructions", system)
+    w.field_bool("store", false)
+    w.key("input")
+    w.begin_array()
+    for message in history {
+        match message.role {
+            .User => {
+                w.begin_object()
+                w.field_str("role", "user")
+                w.field_str("content", message.text)
+                w.end_object()
+            }
+            .Assistant => write_responses_assistant(mut w, message),
+            .Tool => {
+                w.begin_object()
+                w.field_str("type", "function_call_output")
+                w.field_str("call_id", message.call_id)
+                w.field_str("output", message.text)
+                w.end_object()
+            }
+        }
+    }
+    w.end_array()
+    if model.max_tokens > 0 {
+        w.field_u64("max_output_tokens", model.max_tokens)
+    }
+    if !tools.is_empty() {
+        w.key("tools")
+        w.begin_array()
+        for tool in tools {
+            w.begin_object()
+            w.field_str("type", "function")
+            w.field_str("name", tool.name)
+            w.field_str("description", tool.description)
+            write_schema(mut w, "parameters", tool.schema)?
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn write_messages_call(mut w: std.json.Writer, call: Call) fails { Error } {
+    w.begin_object()
+    w.field_str("type", "tool_use")
+    w.field_str("id", call.id)
+    w.field_str("name", call.name)
+    write_input(mut w, call.arguments)?
+    w.end_object()
+}
+
+priv fn write_tool_result(mut w: std.json.Writer, message: Message) {
+    w.begin_object()
+    w.field_str("type", "tool_result")
+    w.field_str("tool_use_id", message.call_id)
+    w.field_str("content", message.text)
+    if message.failed {
+        w.field_bool("is_error", true)
+    }
+    w.end_object()
+}
+
+priv fn messages_request(model: Model, system: str, history: Vec<Message>, tools: Vec<Tool>) -> str fails { Error } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.name)
+    w.field_u64("max_tokens", model.max_tokens)
+    w.field_str("system", system)
+    w.key("messages")
+    w.begin_array()
+    let in_results = false
+    for message in history {
+        if message.role is .Tool {
+            if !in_results {
+                w.begin_object()
+                w.field_str("role", "user")
+                w.key("content")
+                w.begin_array()
+                in_results = true
+            }
+            write_tool_result(mut w, message)
+        } else {
+            if in_results {
+                w.end_array()
+                w.end_object()
+                in_results = false
+            }
+            w.begin_object()
+            match message.role {
+                .User => {
+                    w.field_str("role", "user")
+                    w.field_str("content", message.text)
+                }
+                .Assistant => {
+                    w.field_str("role", "assistant")
+                    if message.calls.is_empty() {
+                        w.field_str("content", message.text)
+                    } else {
+                        w.key("content")
+                        w.begin_array()
+                        if !message.text.is_empty() {
+                            w.begin_object()
+                            w.field_str("type", "text")
+                            w.field_str("text", message.text)
+                            w.end_object()
+                        }
+                        for call in message.calls {
+                            write_messages_call(mut w, call)?
+                        }
+                        w.end_array()
+                    }
+                }
+                .Tool => {},
+            }
+            w.end_object()
+        }
+    }
+    if in_results {
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    if !tools.is_empty() {
+        w.key("tools")
+        w.begin_array()
+        for tool in tools {
+            w.begin_object()
+            w.field_str("name", tool.name)
+            w.field_str("description", tool.description)
+            write_schema(mut w, "input_schema", tool.schema)?
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_object()
+    w.finish()
+}
+
+pub fn request_body(model: Model, system: str, history: Vec<Message>, tools: Vec<Tool>) -> str fails { Error } {
+    validate_request(model, history, tools)?
+    match model.protocol {
+        .Chat => chat_request(model, system, history, tools)?,
+        .Responses => responses_request(model, system, history, tools)?,
+        .Messages => messages_request(model, system, history, tools)?,
+    }
+}
+
+priv fn has_provider_error(root: std.json.Value) -> bool {
+    let error = optional_field(root, "error")
+    if error is .Some(value) {
+        if !value.is_null() {
+            return true
+        }
+    }
+    let kind = optional_field(root, "type")
+    if kind is .Some(value) {
+        if (value.as_str() ?? "") == "error" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn reply_root(body: str) -> std.json.Value fails { Error } {
+    let root = std.json.Value.parse(body) catch { std.json.Bad { .. } => fail .InvalidReply }
+    if !root.is_object() {
+        fail .InvalidReply
+    }
+    if has_provider_error(root) {
+        fail .Rejected
+    }
+    root
+}
+
+priv fn make_call(move id: str, move name: str, move arguments: str) -> Call fails { Error } {
+    if id.is_empty() || name.is_empty() || object_json(arguments).is_none() {
+        fail .InvalidReply
+    }
+    Call { id: id, name: name, arguments: arguments }
+}
+
+priv fn read_usage(root: std.json.Value, input_key: str, output_key: str, mut reply: Reply) fails { Error } {
+    let .Some(usage) = optional_field(root, "usage") else { return }
+    if !usage.is_object() {
+        fail .InvalidReply
+    }
+    reply.input_tokens = required_u64(usage, input_key)?
+    reply.output_tokens = required_u64(usage, output_key)?
+}
+
+priv fn parse_chat(root: std.json.Value) -> Reply fails { Error } {
+    let choices = required_field(root, "choices")?
+    if !choices.is_array() || choices.len() == 0 {
+        fail .InvalidReply
+    }
+    let choice = required_element(choices, 0)?
+    let finish = required_string(choice, "finish_reason")?
+    if finish == "length" {
+        fail .Truncated
+    }
+    if finish == "content_filter" {
+        fail .Rejected
+    }
+    if finish != "stop" && finish != "tool_calls" {
+        fail .InvalidReply
+    }
+    let message = required_field(choice, "message")?
+    let refusal = optional_field(message, "refusal")
+    if refusal is .Some(value) {
+        if !value.is_null() {
+            fail .Rejected
+        }
+    }
+    let reply = Reply { text: nullable_string(message, "content")? }
+    let tool_calls = optional_field(message, "tool_calls")
+    if tool_calls is .Some(calls) {
+        if !calls.is_array() {
+            fail .InvalidReply
+        }
+        for i in 0..calls.len() {
+            let item = required_element(calls, i)?
+            if required_string(item, "type")? != "function" {
+                fail .InvalidReply
+            }
+            let id = required_string(item, "id")?
+            let function = required_field(item, "function")?
+            let name = required_string(function, "name")?
+            let arguments = required_string(function, "arguments")?
+            let call = make_call(move id, move name, move arguments)?
+            reply.calls.push(move call)
+        }
+    }
+    read_usage(root, "prompt_tokens", "completion_tokens", mut reply)?
+    reply
+}
+
+priv fn parse_responses(root: std.json.Value) -> Reply fails { Error } {
+    let status = required_string(root, "status")?
+    if status == "incomplete" {
+        let details = required_field(root, "incomplete_details")?
+        let reason = required_string(details, "reason")?
+        if reason == "max_output_tokens" {
+            fail .Truncated
+        }
+        if reason == "content_filter" {
+            fail .Rejected
+        }
+        fail .InvalidReply
+    }
+    if status == "failed" || status == "cancelled" {
+        fail .Rejected
+    }
+    if status != "completed" {
+        fail .InvalidReply
+    }
+    let output = required_field(root, "output")?
+    if !output.is_array() {
+        fail .InvalidReply
+    }
+    let reply = Reply {}
+    for i in 0..output.len() {
+        let item = required_element(output, i)?
+        let item_type = required_string(item, "type")?
+        if item_type == "message" {
+            let content = required_field(item, "content")?
+            if !content.is_array() {
+                fail .InvalidReply
+            }
+            for j in 0..content.len() {
+                let part = required_element(content, j)?
+                let part_type = required_string(part, "type")?
+                if part_type == "output_text" {
+                    let text = required_string(part, "text")?
+                    reply.text.push(text)
+                } else if part_type == "refusal" {
+                    fail .Rejected
+                } else {
+                    fail .InvalidReply
+                }
+            }
+        } else if item_type == "function_call" {
+            let id = required_string(item, "call_id")?
+            let name = required_string(item, "name")?
+            let arguments = required_string(item, "arguments")?
+            let call = make_call(move id, move name, move arguments)?
+            reply.calls.push(move call)
+        }
+    }
+    read_usage(root, "input_tokens", "output_tokens", mut reply)?
+    reply
+}
+
+priv fn parse_messages(root: std.json.Value) -> Reply fails { Error } {
+    let stop = required_string(root, "stop_reason")?
+    if stop == "max_tokens" || stop == "model_context_window_exceeded" {
+        fail .Truncated
+    }
+    if stop == "content_filter" || stop == "refusal" || stop == "schema_enforcement_failed" {
+        fail .Rejected
+    }
+    if stop != "end_turn" && stop != "tool_use" && stop != "stop_sequence" && stop != "pause_turn" {
+        fail .InvalidReply
+    }
+    let content = required_field(root, "content")?
+    if !content.is_array() {
+        fail .InvalidReply
+    }
+    let reply = Reply {}
+    for i in 0..content.len() {
+        let block = required_element(content, i)?
+        let block_type = required_string(block, "type")?
+        if block_type == "text" {
+            let text = required_string(block, "text")?
+            reply.text.push(text)
+        } else if block_type == "tool_use" {
+            let id = required_string(block, "id")?
+            let name = required_string(block, "name")?
+            let input = required_field(block, "input")?
+            if !input.is_object() {
+                fail .InvalidReply
+            }
+            let arguments = input.encode()
+            let call = make_call(move id, move name, move arguments)?
+            reply.calls.push(move call)
+        }
+    }
+    read_usage(root, "input_tokens", "output_tokens", mut reply)?
+    reply
+}
+
+pub fn parse_reply(protocol: Protocol, body: str) -> Reply fails { Error } {
+    let root = reply_root(body)?
+    match protocol {
+        .Chat => parse_chat(root)?,
+        .Responses => parse_responses(root)?,
+        .Messages => parse_messages(root)?,
+    }
+}

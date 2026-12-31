@@ -1,0 +1,130 @@
+namespace tinker.native
+
+priv fn valid_value(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 { return false }
+    }
+    true
+}
+
+priv fn valid_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 128 { return false }
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || "!#$%&'*+-.^_`|~".contains(s[i..i+1])) { return false }
+    }
+    true
+}
+
+priv fn has_header(headers: Vec<Header>, name: str) -> bool {
+    for h in headers {
+        if std.text.eq_ignore_ascii_case(h.name, name) { return true }
+    }
+    false
+}
+
+priv fn option(mut out: std.bytes.Bytes, name: str, value: str) {
+    out.push_str(name)
+    out.push_str(" = \"")
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b == 34 || b == 92 { out.push_byte(92) }
+        if b == 10 { out.push_str("\\n") }
+        else if b == 13 { out.push_str("\\r") }
+        else if b == 9 { out.push_str("\\t") }
+        else { out.push_byte(b) }
+    }
+    out.push_str("\"\n")
+}
+
+priv fn config(endpoint: Endpoint, protocol: tinker.Protocol, body: str, method: str = "POST") -> str fails { tinker.Error } {
+    if endpoint.url.len() > 8192 || endpoint.key.len() > 8192 || body.len() > 8388608 || endpoint.headers.len() > 64 || endpoint.timeout_seconds == 0 || endpoint.timeout_seconds > 3600 { fail .InvalidConfig }
+    let url = std.url.parse(endpoint.url) catch { std.Malformed { .. } => fail .InvalidConfig }
+    if !valid_value(endpoint.url) || !url.userinfo.is_empty() || url.fragment.is_some() { fail .InvalidConfig }
+    let loopback = url.host == "localhost" || url.host == "127.0.0.1" || url.host == "[::1]"
+    if url.scheme != "https" && !(url.scheme == "http" && (loopback || endpoint.allow_http)) { fail .InvalidConfig }
+    if !valid_value(endpoint.key) { fail .InvalidConfig }
+    for h in endpoint.headers {
+        if h.name.len() > 256 || h.value.len() > 8192 || !valid_name(h.name) || !valid_value(h.value) { fail .InvalidConfig }
+    }
+    for i in 0..body.len() { if body.byte(i) == 0 { fail .InvalidInput } }
+    let out = std.bytes.Bytes.new()
+    out.push_str("silent\ngloboff\nnoproxy = \"*\"\nproto = \"=http,https\"\n")
+    option(mut out, "request", method)
+    option(mut out, "url", url.text)
+    option(mut out, "max-time", std.text.show(endpoint.timeout_seconds))
+    option(mut out, "write-out", "\\n%{http_code}")
+    if method != "GET" { option(mut out, "data-raw", body) }
+    if !has_header(endpoint.headers, "content-type") { option(mut out, "header", "Content-Type: application/json") }
+    if !has_header(endpoint.headers, "accept") { option(mut out, "header", "Accept: application/json") }
+    if protocol is .Messages {
+        if !has_header(endpoint.headers, "anthropic-version") { option(mut out, "header", "anthropic-version: 2023-06-01") }
+        if !endpoint.key.is_empty() && !has_header(endpoint.headers, "x-api-key") { option(mut out, "header", "x-api-key: ${endpoint.key}") }
+    } else {
+        if !endpoint.key.is_empty() && !has_header(endpoint.headers, "authorization") { option(mut out, "header", "Authorization: Bearer ${endpoint.key}") }
+    }
+    for h in endpoint.headers { option(mut out, "header", "${h.name}: ${h.value}") }
+    out.to_str() catch { std.Malformed { .. } => fail .InvalidInput }
+}
+
+priv fn io_error(e: std.sys.IoError) -> tinker.Error {
+    if e.kind is .TimedOut { return .Timeout }
+    .Transport
+}
+
+priv fn status(code: u64) -> tinker.Error {
+    if code == 401 || code == 403 { return .Unauthorized }
+    if code == 408 || code == 504 { return .Timeout }
+    if code == 429 { return .RateLimited }
+    if code >= 500 { return .Unavailable }
+    .Rejected
+}
+
+@derive(std.Json)
+priv struct Response { status: u64, text: str }
+
+priv fn request(text: str, timeout_seconds: u64, raw: bool) -> Response needs { std.sys.Process } fails { tinker.Error } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-q", "--config", "-"]
+    // Do not inherit proxy, CA override, TLS key logging, or curl configuration variables.
+    cmd.env = .Some([])
+    cmd.stderr = .Null
+    cmd.timeout_ns = (timeout_seconds + 5) * 1000000000
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { kind, path } => fail io_error(std.sys.IoError { kind, path }) }
+    let written = try child.write_all(std.bytes.of_str(text))
+    if written is .Err(e) {
+        child.abort()
+        fail io_error(e)
+    }
+    child.close_stdin()
+    let output = std.bytes.Bytes.new()
+    loop {
+        let result = try child.read_some(mut output)
+        if result is .Err(e) {
+            child.abort()
+            fail io_error(e)
+        }
+        if output.len() > 8388612 {
+            child.abort()
+            fail .Limit
+        }
+        if result is .Ok(n) { if n == 0 { break } }
+    }
+    let exit = child.close_exit() catch { std.sys.IoError { kind, path } => fail io_error(std.sys.IoError { kind, path }) }
+    if exit is .Code { code } {
+        if code == 28 { fail .Timeout }
+        if code != 0 { fail .Transport }
+    } else { fail .Transport }
+    if output.len() < 4 || output.byte(output.len() - 4) != 10 { fail .InvalidReply }
+    let digits = output.to_str_range(output.len()-3, output.len()) catch { std.Malformed { .. } => fail .InvalidReply }
+    let code = std.num.parse_u64(digits) catch { _ => fail .InvalidReply }
+    if !raw && (code < 200 || code >= 300) { fail status(code) }
+    let body = output.to_str_range(0, output.len()-4) catch { std.Malformed { .. } => fail .InvalidReply }
+    Response { status: code, text: body }
+}
+
+pub fn post(endpoint: Endpoint, protocol: tinker.Protocol, body: str) -> str needs { std.sys.Process } fails { tinker.Error } {
+    request(config(endpoint, protocol, body)?, endpoint.timeout_seconds, false)?.text
+}

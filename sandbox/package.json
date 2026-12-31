@@ -1,0 +1,16 @@
+{
+  "name": "tinker-sandbox",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Isolated resumable Psychoscript bridge for Tinker",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "psychoscript": "0.22.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

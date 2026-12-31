@@ -1,0 +1,188 @@
+namespace tinker_cli
+
+priv const HELP: str = """
+Tinker | agent harness
+  tinker agent "prompt"
+  tinker persistent SESSION prompt TURN "prompt"
+  tinker persistent SESSION resume | status | cancel
+  tinker persistent SESSION approve KEY | deny KEY
+  tinker persistent SESSION resolve KEY "observed result"
+  tinker persistent SESSION reject KEY "observed failure"
+
+Set TINKER_MODEL and TINKER_URL (full endpoint), TINKER_API_KEY if needed.
+TINKER_PROTOCOL: chat (default), responses, messages. TINKER_MODE: full (default), direct.
+TINKER_HOME: private checkpoint directory; TINKER_ENGINE: absolute path to sandbox/run.mjs.
+Optional: TINKER_FILES (dedicated directory), TINKER_WRITE=1, TINKER_ORIGIN (one fetch origin),
+HUDGER_AGENT_TOKEN (read-only by default), TINKER_HUDGER_WRITES=1. Mutations require approval.
+"""
+
+priv fn env(name: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? fallback.clone()
+}
+
+priv fn overlap(a: str, b: str) -> bool {
+    let flavor = std.path.host_flavor()
+    a == b || std.path.is_under_in(flavor, a, b) || std.path.is_under_in(flavor, b, a)
+}
+
+priv fn action(args: Vec<str>) -> tinker.Command fails { tinker.Error } {
+    if args.len() == 2 && args[0] == "agent" {
+        return .Prompt { id: "one", text: args[1].clone() }
+    }
+    if args.len() < 3 || args[0] != "persistent" { fail .InvalidInput }
+    if args.len() == 3 {
+        if args[2] == "resume" { return .Resume }
+        if args[2] == "cancel" { return .Cancel }
+    }
+    if args.len() == 4 {
+        if args[2] == "approve" { return .Approve(args[3].clone()) }
+        if args[2] == "deny" { return .Deny(args[3].clone()) }
+    }
+    if args.len() == 5 {
+        if args[2] == "prompt" { return .Prompt { id: args[3].clone(), text: args[4].clone() } }
+        if args[2] == "resolve" || args[2] == "reject" {
+            return .Resolve {
+                key: args[3].clone(),
+                result: tinker.ToolResult { text: args[4].clone(), failed: args[2] == "reject" },
+            }
+        }
+    }
+    fail .InvalidInput
+}
+
+@derive(std.Json)
+priv struct Status {
+    phase: str, turn: str, revision: u64, input_tokens: u64, output_tokens: u64,
+    key: str = "", tool: str = "", arguments: str = "",
+}
+
+priv fn status(a: tinker.Agent) -> str fails { tinker.Error } {
+    let s = Status {
+        phase: "${a.phase}", turn: a.turn(), revision: a.revision,
+        input_tokens: a.input_tokens, output_tokens: a.output_tokens,
+    }
+    if a.phase is .Approval | .Executing | .Tool {
+        let job = a.pending()?
+        s.key = job.key
+        s.tool = job.call.name
+        s.arguments = job.call.arguments
+    }
+    std.json.encode(s)
+}
+
+priv fn show(a: tinker.Agent) needs { std.sys.Stdio } fails { tinker.Error, std.sys.IoError } {
+    let output = if a.phase == .Done { a.answer()? } else { status(a)? }
+    std.sys.Stdio.write_out("$output\n")?
+}
+
+priv fn invoke(args: Vec<str>, p: tinker.native.Persistent, d: tinker.Definition, command: tinker.Command)
+    needs { tinker.Provider, tinker.Extensions, std.sys.Fs, std.sys.Stdio } fails { tinker.Error, std.sys.IoError } {
+    if args[0] == "persistent" {
+        show(p.run(d, command)?)?
+        return
+    }
+    let a = tinker.Agent.new(d, p.owner, "ephemeral")?
+    a.run(command)?
+    while a.phase == .Approval {
+        std.sys.Stdio.eprintln(status(a)?)
+        std.sys.Stdio.eprintln("Type approve to execute this call, anything else denies it:")
+        let input = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut input)?
+        let answer = input.to_str() catch { std.Malformed => fail tinker.Error.InvalidInput }
+        let key = a.pending()?.key
+        if answer.trim() == "approve" { a.run(.Approve(key))? }
+        else { a.run(.Deny(key))? }
+    }
+    show(a)?
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process }
+    fails { tinker.Error, std.sys.IoError } {
+    if args.is_empty() || args[0] == "--help" {
+        std.sys.Stdio.write_out("$HELP\n")?
+        return
+    }
+    if args.len() < 2 { fail tinker.Error.InvalidInput }
+    let store = tinker.native.Persistent {
+        directory: env("TINKER_HOME", ".tinker"), owner: env("TINKER_OWNER", "local"), session: args[1].clone(),
+    }
+    if args.len() == 3 && args[0] == "persistent" && args[2] == "status" {
+        std.sys.Stdio.write_out("${status(store.load()?)?}\n")?
+        return
+    }
+    let command = action(args)?
+    let protocol: tinker.Protocol = match env("TINKER_PROTOCOL", "chat") {
+        "chat" => .Chat, "responses" => .Responses, "messages" => .Messages,
+        _ => fail tinker.Error.InvalidConfig,
+    }
+    let mode: tinker.Mode = match env("TINKER_MODE", "full") {
+        "full" => .Full, "direct" => .Direct, _ => fail tinker.Error.InvalidConfig,
+    }
+    let headers = std.json.decode<Vec<tinker.native.Header>>(env("TINKER_HEADERS", "[]")) catch {
+        std.json.Bad => fail tinker.Error.InvalidConfig,
+    }
+    let url = env("TINKER_URL", "")
+    if url.is_empty() { fail tinker.Error.InvalidConfig }
+    let endpoint = tinker.native.Endpoint {
+        url: url.clone(), key: env("TINKER_API_KEY", ""), headers,
+        allow_http: env("TINKER_ALLOW_HTTP", "") == "1",
+    }
+    let max_tokens = std.num.parse_u64(env("TINKER_MAX_TOKENS", "4096")) catch { _ => fail tinker.Error.InvalidConfig }
+    let model = tinker.Model { protocol, name: env("TINKER_MODEL", ""), max_tokens }
+    let plugins: Vec<tinker.Plugin> = []
+    let executable = std.sys.Process.self_path()?
+    let bin = std.path.parent(executable) catch { NotFound => fail tinker.Error.InvalidConfig }
+    let engine = env("TINKER_ENGINE", std.path.join(bin, "../sandbox/run.mjs"))
+    if mode == .Full && (!std.path.is_abs(engine) || !std.sys.Fs.exists(engine)?) { fail tinker.Error.InvalidConfig }
+    let root = env("TINKER_FILES", "")
+    let writable = env("TINKER_WRITE", "") == "1"
+    if !root.is_empty() {
+        if !std.path.is_abs(root) || std.sys.Fs.lstat(root)?.kind != .Dir { fail tinker.Error.InvalidConfig }
+        root = std.sys.Fs.resolve(root)?
+        if overlap(root, bin) { fail tinker.Error.InvalidConfig }
+        if mode == .Full {
+            let resolved = std.sys.Fs.resolve(engine)?
+            let runtime = std.path.parent(resolved) catch { NotFound => fail tinker.Error.InvalidConfig }
+            if overlap(root, runtime) { fail tinker.Error.InvalidConfig }
+        }
+        if args[0] == "persistent" || std.sys.Fs.exists(store.directory)? {
+            std.sys.Fs.make_dir_all(store.directory)?
+            if overlap(root, std.sys.Fs.resolve(store.directory)?) { fail tinker.Error.InvalidConfig }
+        }
+        plugins.push(tinker.native.files(writable))
+    }
+    let origin = env("TINKER_ORIGIN", "")
+    if !origin.is_empty() { plugins.push(tinker.native.network(origin)?) }
+    let grant = tinker.native.Grant {
+        endpoint: tinker.native.Endpoint {
+            url: env("HUDGER_MCP_URL", "https://app.hudger.com/api/mcp"),
+            key: env("HUDGER_AGENT_TOKEN", ""),
+        },
+        writes: env("TINKER_HUDGER_WRITES", "") == "1",
+    }
+    if !grant.endpoint.key.is_empty() { plugins.push(grant.discover()?) }
+    // Bind the session to its destinations and MCP grant, without persisting them.
+    let routing: Vec<str> = [url, root.clone(), grant.endpoint.url.clone(), grant.endpoint.key.clone()]
+    let route = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(routing))))
+    let definition = tinker.Definition {
+        model, route, mode, plugins, system: env("TINKER_SYSTEM", "You are a helpful assistant."),
+    }
+    provide {
+        tinker.native.Http(endpoint), tinker.Empty, tinker.native.CodeMode(engine),
+        tinker.native.Files(root, writable), tinker.native.Network(origin), tinker.native.Hudger(grant)
+    } {
+        invoke(args, store, definition, command)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("tinker: IO $kind"); 1 },
+            e => { std.sys.Stdio.eprintln("tinker: $e"); 1 },
+        }
+    }
+}

@@ -1,0 +1,86 @@
+namespace tinker.native
+
+/// Use an application-private directory on a local filesystem.
+pub struct Persistent {
+    directory: str,
+    owner: str,
+    session: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Snapshot {
+    payload: str,
+    checksum: u32,
+}
+
+priv const MAX_SNAPSHOT: u64 = 67108864
+
+priv fn checkpoint(path: str, agent: tinker.Agent) needs { std.sys.Fs } fails { tinker.Error } {
+    let payload = std.json.encode(agent)
+    let checksum = std.hash.crc32c(std.bytes.of_str(payload))
+    let bytes = std.bytes.of_str(std.json.encode(Snapshot { payload, checksum }))
+    if bytes.len() > MAX_SNAPSHOT { fail .Limit }
+    // Stable sync of file and directory, even on hosts with a permissive umask.
+    let file = std.sys.AtomicFile.create(path, 384) catch { std.sys.IoError { .. } => fail .Storage }
+    let outcome = try file.write_all(bytes)
+    if outcome.is_err() {
+        file.abort()
+        fail .Storage
+    }
+    file.commit_durable(.Stable) catch { std.sys.IoError { .. } => fail .Storage }
+}
+
+priv layer Disk(path: str): tinker.Journal needs { std.sys.Fs } {
+    fn save(agent: tinker.Agent) fails { tinker.Error } { checkpoint(path, agent)? }
+}
+
+pub fn Persistent.path(p: Persistent) -> str fails { tinker.Error } {
+    if !tinker.valid_id(p.owner) || !tinker.valid_id(p.session) || p.directory.is_empty() {
+        fail .InvalidInput
+    }
+    std.path.join(p.directory, "${p.owner}.${p.session}.json")
+}
+
+pub fn Persistent.load(p: Persistent) -> tinker.Agent needs { std.sys.Fs } fails { tinker.Error } {
+    let path = p.path()?
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_SNAPSHOT) catch {
+        std.sys.IoError { .. } => fail .Storage,
+    }
+    let agent = try {
+        let snapshot = std.json.decode<Snapshot>(raw.to_str()?)?
+        if snapshot.checksum != std.hash.crc32c(std.bytes.of_str(snapshot.payload)) { fail tinker.Error.Corrupt }
+        std.json.decode<tinker.Agent>(snapshot.payload)?
+    } catch {
+        std.Malformed { .. } | std.json.Bad { .. } => fail .Corrupt,
+        _ => ?,
+    }
+    if agent.owner != p.owner || agent.session != p.session { fail .Unauthorized }
+    if agent.format != 1 || agent.revision == std.u64.MAX || agent.turns.is_empty() ||
+        agent.states.len() != agent.definition.plugins.len() || agent.calls > agent.definition.max_calls {
+        fail .Corrupt
+    }
+    for t in agent.turns {
+        if t.start >= agent.history.len() || agent.history[t.start].role != .User { fail .Corrupt }
+    }
+    agent
+}
+
+pub fn Persistent.run(p: Persistent, definition: tinker.Definition, command: tinker.Command) -> tinker.Agent
+    needs { std.sys.Fs, tinker.Provider, tinker.Extensions } fails { tinker.Error } {
+    let path = p.path()?
+    std.sys.Fs.make_dir_all(p.directory) catch { std.sys.IoError { .. } => fail .Storage }
+    let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => fail .Storage }
+    let .Some(guard) = move lock else { fail .Busy }
+    defer guard.release()
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail .Storage }
+    let agent = if exists {
+        p.load()?
+    } else {
+        if !(command is .Prompt { .. }) { fail .Conflict }
+        tinker.Agent.new(definition, p.owner, p.session)?
+    }
+    if agent.definition != definition { fail .Conflict }
+    provide { Disk(path) } { agent.drive(command)? }
+    agent
+}

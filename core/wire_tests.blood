@@ -1,0 +1,373 @@
+namespace tinker
+
+priv fn test_model(protocol: Protocol) -> Model {
+    Model { protocol: protocol, name: "test-model", max_tokens: 128 }
+}
+
+priv fn test_tool() -> Tool {
+    Tool {
+        name: "lookup",
+        description: r#"Look up "quoted" info"#,
+        schema: r#"{"type":"object","properties":{"q":{"type":"string"}}}"#,
+        approval: false,
+    }
+}
+
+priv fn test_history() -> Vec<Message> {
+    [
+        Message { role: .User, text: r#"Hello "world"
+🌿"# },
+        Message {
+            role: .Assistant,
+            text: "I'll check.",
+            calls: [
+                Call { id: "call-1", name: "lookup", arguments: r#"{"q":"a"}"# },
+                Call { id: "call-2", name: "lookup", arguments: r#"{"q":"b","n":2}"# },
+            ],
+        },
+        Message { role: .Tool, text: r#"first "result"
+line"#, call_id: "call-1" },
+        Message { role: .Tool, text: "second result", call_id: "call-2", failed: true },
+        Message { role: .User, text: "Thanks" },
+    ]
+}
+
+priv fn reply_error(protocol: Protocol, body: str) -> Option<Error> fails { std.json.Bad } {
+    let root = std.json.Value.parse(body)?
+    if !root.is_object() {
+        return .None
+    }
+    let result = try { parse_reply(protocol, body)? }
+    if result is .Err(error) { .Some(error) } else { .None }
+}
+
+test "chat request encodes escaping multi-call history and raw tool schema" {
+    let body = request_body(test_model(.Chat), r#"System "quoted"
+🌿"#, test_history(), [test_tool()])?
+    let root = std.json.Value.parse(body)?
+    assert root.get("model")?.as_str() == .Some("test-model")
+    assert root.get("max_tokens")?.as_u64() == .Some(128)
+    assert root.get_view("max_completion_tokens").is_none()
+
+    let messages = root.get("messages")?
+    assert messages.len() == 6
+    assert messages.at(0)?.get("role")?.as_str() == .Some("system")
+    assert messages.at(0)?.get("content")?.as_str() == .Some(r#"System "quoted"
+🌿"#)
+    assert messages.at(1)?.get("content")?.as_str() == .Some(r#"Hello "world"
+🌿"#)
+
+    let assistant = messages.at(2)?
+    assert assistant.get("role")?.as_str() == .Some("assistant")
+    assert assistant.get("content")?.as_str() == .Some("I'll check.")
+    let calls = assistant.get("tool_calls")?
+    assert calls.len() == 2
+    assert calls.at(0)?.get("id")?.as_str() == .Some("call-1")
+    assert calls.at(0)?.get("type")?.as_str() == .Some("function")
+    assert calls.at(0)?.get("function")?.get("name")?.as_str() == .Some("lookup")
+    assert calls.at(0)?.get("function")?.get("arguments")?.as_str() == .Some(r#"{"q":"a"}"#)
+    assert calls.at(1)?.get("id")?.as_str() == .Some("call-2")
+
+    assert messages.at(3)?.get("role")?.as_str() == .Some("tool")
+    assert messages.at(3)?.get("tool_call_id")?.as_str() == .Some("call-1")
+    assert messages.at(3)?.get("content")?.as_str() == .Some(r#"first "result"
+line"#)
+    assert messages.at(4)?.get("tool_call_id")?.as_str() == .Some("call-2")
+    assert messages.at(5)?.get("content")?.as_str() == .Some("Thanks")
+
+    let tools = root.get("tools")?
+    assert tools.len() == 1
+    let function = tools.at(0)?.get("function")?
+    assert function.get("name")?.as_str() == .Some("lookup")
+    assert function.get("description")?.as_str() == .Some(r#"Look up "quoted" info"#)
+    assert function.get("parameters")?.is_object()
+    assert function.get("parameters")?.get("type")?.as_str() == .Some("object")
+    assert function.get_view("approval").is_none()
+}
+
+test "responses request is stateless and replays typed calls and results" {
+    let body = request_body(test_model(.Responses), "Be precise", test_history(), [test_tool()])?
+    let root = std.json.Value.parse(body)?
+    assert root.get("model")?.as_str() == .Some("test-model")
+    assert root.get("instructions")?.as_str() == .Some("Be precise")
+    assert root.get("store")?.as_bool() == .Some(false)
+    assert root.get("max_output_tokens")?.as_u64() == .Some(128)
+    assert root.get_view("messages").is_none()
+
+    let input = root.get("input")?
+    assert input.len() == 7
+    assert input.at(0)?.get("role")?.as_str() == .Some("user")
+    assert input.at(0)?.get("content")?.as_str() == .Some(r#"Hello "world"
+🌿"#)
+
+    let assistant = input.at(1)?
+    assert assistant.get("type")?.as_str() == .Some("message")
+    assert assistant.get("role")?.as_str() == .Some("assistant")
+    assert assistant.get("status")?.as_str() == .Some("completed")
+    let content = assistant.get("content")?
+    assert content.len() == 1
+    assert content.at(0)?.get("type")?.as_str() == .Some("output_text")
+    assert content.at(0)?.get("text")?.as_str() == .Some("I'll check.")
+    assert content.at(0)?.get("annotations")?.len() == 0
+
+    assert input.at(2)?.get("type")?.as_str() == .Some("function_call")
+    assert input.at(2)?.get("call_id")?.as_str() == .Some("call-1")
+    assert input.at(2)?.get("name")?.as_str() == .Some("lookup")
+    assert input.at(2)?.get("arguments")?.as_str() == .Some(r#"{"q":"a"}"#)
+    assert input.at(3)?.get("call_id")?.as_str() == .Some("call-2")
+    assert input.at(4)?.get("type")?.as_str() == .Some("function_call_output")
+    assert input.at(4)?.get("call_id")?.as_str() == .Some("call-1")
+    assert input.at(4)?.get("output")?.as_str() == .Some(r#"first "result"
+line"#)
+    assert input.at(5)?.get("call_id")?.as_str() == .Some("call-2")
+    assert input.at(6)?.get("content")?.as_str() == .Some("Thanks")
+
+    let parameters = root.get("tools")?.at(0)?.get("parameters")?
+    assert parameters.is_object()
+    assert parameters.get("type")?.as_str() == .Some("object")
+}
+
+test "messages request groups sequential results and preserves call inputs" {
+    let body = request_body(test_model(.Messages), "Be precise", test_history(), [test_tool()])?
+    let root = std.json.Value.parse(body)?
+    assert root.get("model")?.as_str() == .Some("test-model")
+    assert root.get("max_tokens")?.as_u64() == .Some(128)
+    assert root.get("system")?.as_str() == .Some("Be precise")
+
+    let messages = root.get("messages")?
+    assert messages.len() == 4
+    assert messages.at(0)?.get("content")?.as_str() == .Some(r#"Hello "world"
+🌿"#)
+    let assistant_content = messages.at(1)?.get("content")?
+    assert assistant_content.len() == 3
+    assert assistant_content.at(0)?.get("type")?.as_str() == .Some("text")
+    assert assistant_content.at(0)?.get("text")?.as_str() == .Some("I'll check.")
+    assert assistant_content.at(1)?.get("type")?.as_str() == .Some("tool_use")
+    assert assistant_content.at(1)?.get("id")?.as_str() == .Some("call-1")
+    assert assistant_content.at(1)?.get("input")?.is_object()
+    assert assistant_content.at(1)?.get("input")?.get("q")?.as_str() == .Some("a")
+    assert assistant_content.at(2)?.get("id")?.as_str() == .Some("call-2")
+    assert assistant_content.at(2)?.get("input")?.get("n")?.as_u64() == .Some(2)
+
+    let results = messages.at(2)?
+    assert results.get("role")?.as_str() == .Some("user")
+    let content = results.get("content")?
+    assert content.len() == 2
+    assert content.at(0)?.get("type")?.as_str() == .Some("tool_result")
+    assert content.at(0)?.get("tool_use_id")?.as_str() == .Some("call-1")
+    assert content.at(0)?.get("content")?.as_str() == .Some(r#"first "result"
+line"#)
+    assert content.at(0)?.get_view("is_error").is_none()
+    assert content.at(1)?.get("tool_use_id")?.as_str() == .Some("call-2")
+    assert content.at(1)?.get("is_error")?.as_bool() == .Some(true)
+    assert messages.at(3)?.get("content")?.as_str() == .Some("Thanks")
+
+    let schema = root.get("tools")?.at(0)?.get("input_schema")?
+    assert schema.is_object()
+    assert schema.get("type")?.as_str() == .Some("object")
+}
+
+test "openai zero token limit and absent tools are omitted" {
+    for protocol in [Protocol.Chat, Protocol.Responses] {
+        let model = Model { protocol: protocol, name: "test-model", max_tokens: 0 }
+        let body = request_body(model, "", [], [])?
+        let root = std.json.Value.parse(body)?
+        assert root.get_view("tools").is_none()
+        if protocol is .Chat {
+            assert root.get_view("max_tokens").is_none()
+            assert root.get_view("max_output_tokens").is_none()
+        } else {
+            assert root.get_view("max_output_tokens").is_none()
+            assert root.get_view("max_tokens").is_none()
+        }
+    }
+}
+
+test "request validation rejects bad schemas and non-object arguments" {
+    let malformed = Tool { name: "bad", description: "", schema: "{", approval: true }
+    let bad_schema = try { request_body(test_model(.Chat), "", [], [malformed])? }
+    assert bad_schema is .Err(.InvalidConfig)
+
+    let array_schema = Tool { name: "bad", description: "", schema: "[]", approval: true }
+    let non_object_schema = try { request_body(test_model(.Chat), "", [], [array_schema])? }
+    assert non_object_schema is .Err(.InvalidConfig)
+
+    let wrong_type = Tool { name: "bad", description: "", schema: r#"{"type":"array"}"#, approval: true }
+    let non_object_type = try { request_body(test_model(.Chat), "", [], [wrong_type])? }
+    assert non_object_type is .Err(.InvalidConfig)
+
+    let missing_type = Tool { name: "bad", description: "", schema: "{}", approval: true }
+    let absent_type = try { request_body(test_model(.Chat), "", [], [missing_type])? }
+    assert absent_type is .Err(.InvalidConfig)
+
+    let history: Vec<Message> = [Message {
+        role: .Assistant,
+        calls: [Call { id: "call", name: "lookup", arguments: "[]" }],
+    }]
+    let arguments = try { request_body(test_model(.Chat), "", history, [])? }
+    assert arguments is .Err(.InvalidInput)
+
+    let no_tokens = Model { protocol: .Messages, name: "test-model", max_tokens: 0 }
+    let anthropic_limit = try { request_body(no_tokens, "", [], [])? }
+    assert anthropic_limit is .Err(.InvalidConfig)
+}
+
+test "chat reply parses multiple calls and usage" {
+    let body = r#"
+    {
+      "choices": [{
+        "message": {
+          "role": "assistant",
+          "content": "Hello",
+          "tool_calls": [
+            {"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}},
+            {"id":"call-2","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"b\",\"n\":2}"}}
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }],
+      "usage": {"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}
+    }
+    "#
+    let reply = parse_reply(.Chat, body)?
+    assert reply == Reply {
+        text: "Hello",
+        calls: [
+            Call { id: "call-1", name: "lookup", arguments: r#"{"q":"a"}"# },
+            Call { id: "call-2", name: "lookup", arguments: r#"{"q":"b","n":2}"# },
+        ],
+        input_tokens: 11,
+        output_tokens: 7,
+    }
+}
+
+test "responses reply parses text items multiple calls and usage" {
+    let body = r#"
+    {
+      "status": "completed",
+      "output": [
+        {"type":"message","role":"assistant","content":[
+          {"type":"output_text","text":"Hello ","annotations":[]},
+          {"type":"output_text","text":"world","annotations":[]}
+        ]},
+        {"type":"reasoning","id":"reasoning-1"},
+        {"type":"function_call","call_id":"call-1","name":"lookup","arguments":"{\"q\":\"a\"}"},
+        {"type":"function_call","call_id":"call-2","name":"lookup","arguments":"{\"q\":\"b\"}"}
+      ],
+      "usage": {"input_tokens":13,"output_tokens":5}
+    }
+    "#
+    let reply = parse_reply(.Responses, body)?
+    assert reply == Reply {
+        text: "Hello world",
+        calls: [
+            Call { id: "call-1", name: "lookup", arguments: r#"{"q":"a"}"# },
+            Call { id: "call-2", name: "lookup", arguments: r#"{"q":"b"}"# },
+        ],
+        input_tokens: 13,
+        output_tokens: 5,
+    }
+}
+
+test "messages reply parses text blocks tool inputs and usage" {
+    let body = r#"
+    {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {"type":"text","text":"Hello "},
+        {"type":"tool_use","id":"call-1","name":"lookup","input":{"q":"a","nested":{"ok":true}}},
+        {"type":"text","text":"world"},
+        {"type":"tool_use","id":"call-2","name":"lookup","input":{"q":"b"}}
+      ],
+      "stop_reason": "tool_use",
+      "usage": {"input_tokens":17,"output_tokens":9}
+    }
+    "#
+    let reply = parse_reply(.Messages, body)?
+    assert reply == Reply {
+        text: "Hello world",
+        calls: [
+            Call { id: "call-1", name: "lookup", arguments: r#"{"q":"a","nested":{"ok":true}}"# },
+            Call { id: "call-2", name: "lookup", arguments: r#"{"q":"b"}"# },
+        ],
+        input_tokens: 17,
+        output_tokens: 9,
+    }
+}
+
+test "messages request closes a final result group without an empty text block" {
+    let history: Vec<Message> = [
+        Message {
+            role: .Assistant,
+            calls: [
+                Call { id: "call-1", name: "lookup", arguments: "{}" },
+                Call { id: "call-2", name: "lookup", arguments: "{}" },
+            ],
+        },
+        Message { role: .Tool, text: "one", call_id: "call-1" },
+        Message { role: .Tool, text: "two", call_id: "call-2" },
+    ]
+    let body = request_body(test_model(.Messages), "", history, [])?
+    let root = std.json.Value.parse(body)?
+    let messages = root.get("messages")?
+    assert messages.len() == 2
+    let assistant_content = messages.at(0)?.get("content")?
+    assert assistant_content.len() == 2
+    assert assistant_content.at(0)?.get("type")?.as_str() == .Some("tool_use")
+    assert assistant_content.at(1)?.get("type")?.as_str() == .Some("tool_use")
+    let results = messages.at(1)?.get("content")?
+    assert results.len() == 2
+    assert results.at(0)?.get("tool_use_id")?.as_str() == .Some("call-1")
+    assert results.at(1)?.get("tool_use_id")?.as_str() == .Some("call-2")
+    assert root.get_view("tools").is_none()
+}
+
+test "chat reply accepts null content beside tool calls" {
+    let body = r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+    let reply = parse_reply(.Chat, body)?
+    assert reply == Reply {
+        calls: [Call { id: "c", name: "f", arguments: "{}" }],
+    }
+}
+
+test "malformed reply json is invalid for every protocol" {
+    for protocol in [Protocol.Chat, Protocol.Responses, Protocol.Messages] {
+        let result = try { parse_reply(protocol, "{")? }
+        assert result is .Err(.InvalidReply)
+    }
+}
+
+test "token-limited replies map to truncated" {
+    assert reply_error(.Chat, r#"{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}"#)? == .Some(.Truncated)
+    assert reply_error(.Responses, r#"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}"#)? == .Some(.Truncated)
+    assert reply_error(.Messages, r#"{"content":[{"type":"text","text":"partial"}],"stop_reason":"max_tokens"}"#)? == .Some(.Truncated)
+}
+
+test "refused replies map to rejected" {
+    assert reply_error(.Chat, r#"{"choices":[{"message":{"content":""},"finish_reason":"content_filter"}]}"#)? == .Some(.Rejected)
+    assert reply_error(.Chat, r#"{"choices":[{"message":{"content":null,"refusal":"no"},"finish_reason":"stop"}]}"#)? == .Some(.Rejected)
+    assert reply_error(.Responses, r#"{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[]}"#)? == .Some(.Rejected)
+    assert reply_error(.Responses, r#"{"status":"failed","output":[]}"#)? == .Some(.Rejected)
+    assert reply_error(.Messages, r#"{"content":[],"stop_reason":"schema_enforcement_failed"}"#)? == .Some(.Rejected)
+}
+
+test "provider error payloads never become reply text" {
+    let body = r#"{"error":{"message":"secret provider detail"}}"#
+    for protocol in [Protocol.Chat, Protocol.Responses, Protocol.Messages] {
+        assert reply_error(protocol, body)? == .Some(.Rejected)
+    }
+    assert reply_error(.Messages, r#"{"type":"error","error":{"type":"invalid_request_error","message":"raw detail"}}"#)? == .Some(.Rejected)
+}
+
+test "reply arguments must be valid JSON objects" {
+    assert reply_error(.Chat, r#"{"choices":[{"message":{"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"[]"}}]},"finish_reason":"tool_calls"}]}"#)? == .Some(.InvalidReply)
+    assert reply_error(.Responses, r#"{"status":"completed","output":[{"type":"function_call","call_id":"c","name":"f","arguments":"not json"}]}"#)? == .Some(.InvalidReply)
+    assert reply_error(.Messages, r#"{"content":[{"type":"tool_use","id":"c","name":"f","input":[]}],"stop_reason":"tool_use"}"#)? == .Some(.InvalidReply)
+}
+
+test "invalid reply shapes and usage are rejected" {
+    assert reply_error(.Chat, r#"{"choices":[]}"#)? == .Some(.InvalidReply)
+    assert reply_error(.Responses, r#"{"status":"completed","output":{}}"#)? == .Some(.InvalidReply)
+    assert reply_error(.Messages, r#"{"content":[],"stop_reason":"end_turn","usage":{"input_tokens":-1,"output_tokens":2}}"#)? == .Some(.InvalidReply)
+}

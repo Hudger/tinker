@@ -1,0 +1,71 @@
+namespace tinker
+
+@derive(std.Eq, std.Json)
+pub struct Receipt {
+    key: str,
+    name: str,
+    arguments: str,
+    text: str,
+    failed: bool,
+}
+
+@derive(std.Json)
+pub struct Script {
+    code: str,
+    tools: Vec<Tool>,
+    receipts: Vec<Receipt>,
+    snapshot: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Program { code: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Evaluation {
+    kind: str,
+    snapshot: str = "",
+    key: str = "",
+    name: str = "",
+    arguments: str = "",
+    text: str = "",
+}
+
+pub fn Agent.program(a: Agent) -> Script fails { Error } {
+    if a.phase != .Script { fail .Conflict }
+    let (i, cursor) = batch(a)?
+    let .Some(call) = a.history[i].calls.get_view(cursor) else { fail .Corrupt }
+    let p = std.json.decode<Program>(call.arguments) catch { std.json.Bad => fail .InvalidInput }
+    if p.code.len() > 65536 { fail .InvalidInput }
+    Script { code: p.code, tools: a.definition.catalog(), receipts: a.receipts.clone(), snapshot: a.snapshot.clone() }
+}
+
+priv fn end_script(mut a: Agent, text: str, failed: bool) fails { Error } {
+    let (i, cursor) = batch(a)?
+    let .Some(call) = a.history[i].calls.get_cloned(cursor) else { fail .Corrupt }
+    a.receipts.clear()
+    a.snapshot = ""
+    a.nested = .None
+    a.history.push(Message { role: .Tool, call_id: call.id, text: text.clone(), failed })
+    select_call(mut a)?
+}
+
+priv fn evaluation(mut a: Agent, e: Evaluation) fails { Error } {
+    if e.kind == "done" || e.kind == "error" {
+        end_script(mut a, e.text, e.kind == "error")?
+        return
+    }
+    if e.kind != "call" || e.key.is_empty() || e.snapshot.is_empty() { fail .InvalidReply }
+    for receipt in a.receipts {
+        if receipt.key == e.key { fail .Conflict }
+    }
+    if a.calls >= a.definition.max_calls { fail .Limit }
+    let .Some(b) = binding(a.definition, e.name) else { fail .Unauthorized }
+    let args = std.json.Value.parse(e.arguments) catch { std.json.Bad => fail .InvalidInput }
+    if !args.is_object() { fail .InvalidInput }
+    a.calls += 1
+    a.snapshot = e.snapshot.clone()
+    a.nested = .Some(Call { id: e.key.clone(), name: e.name.clone(), arguments: e.arguments.clone() })
+    a.phase = if b.approval { .Approval } else { .Tool }
+}
