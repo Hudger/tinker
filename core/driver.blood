@@ -98,6 +98,11 @@ priv fn accept_reply(mut a: Agent, reply: Reply) fails { Error } {
 /// Run until completion, cancellation, approval, or failure. After a journal
 /// error discard this instance and reload the authoritative checkpoint.
 pub fn Agent.drive(mut a: Agent, command: Command) needs { Provider, Extensions, Journal } fails { Error } {
+    let decision: Option<Event> = if command is .Deny(_) | .Resolve { .. } {
+        let job = a.pending()?
+        let failed = if command is .Resolve { result, .. } { result.failed } else { true }
+        .Some(.AfterTool { name: job.call.name, key: job.key, failed })
+    } else { .None }
     let changed = apply_command(mut a, command)?
     if !changed && a.phase is .Done | .Cancelled | .Approval | .Ready { return }
     if a.phase == .Executing { fail .NeedsResolution }
@@ -105,6 +110,7 @@ pub fn Agent.drive(mut a: Agent, command: Command) needs { Provider, Extensions,
     defer Extensions.end_run()?
     if changed {
         commit(mut a)?
+        if move decision is .Some(event) { notify(a, event)? }
         if command is .Prompt { .. } { notify(a, .TurnStart)? }
         if a.phase == .Approval { notify(a, .Approval)? }
         if a.phase == .Cancelled { notify(a, .TurnEnd)? }

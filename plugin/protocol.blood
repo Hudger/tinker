@@ -7,6 +7,12 @@ pub const MAX_REQUEST_BYTES: u64 = 1_048_576
 /// Largest response payload in bytes, excluding the trailing newline.
 pub const MAX_RESPONSE_BYTES: u64 = 1_048_576
 
+pub fn builtin_event(name: str) -> bool {
+    name == "turn_start" || name == "before_model" || name == "after_model" ||
+        name == "before_tool" || name == "after_tool" || name == "approval" ||
+        name == "turn_end"
+}
+
 /// One newline-delimited request from the host.
 @derive(std.Json)
 @std.Json(deny_unknown_fields)

@@ -31,7 +31,7 @@ With a [model configured](../README.md#talk-to-a-model), try `target/tinker agen
 
 ## Authoring
 
-Copy the [example package](../examples/lawn/package.blood), [handler](../examples/lawn/main.blood), and [manifest](../examples/lawn/plugin.json). Give your package a unique name, include the `plugin/` SDK in your Blood workspace, and depend on `Dep { name: "tinker.plugin" }`. Implement only the callbacks you use:
+Copy the [example package](../examples/lawn/package.blood), [handler](../examples/lawn/main.blood), and [manifest](../examples/lawn/plugin.json). Give your package a unique name. Include `plugin/` and `plugin-stdio/` in your Blood workspace. Only executables need `tinker.plugin.stdio` and its `.Stdio` capability; embedding apps use the pure `tinker.plugin` contract. Implement only the callbacks you use:
 
 ```blood
 priv layer Audit: tinker.plugin.Plugin {
@@ -46,7 +46,7 @@ priv layer Audit: tinker.plugin.Plugin {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, Audit } {
-        tinker.plugin.serve("audit")
+        tinker.plugin.stdio.serve("audit")
     }
 }
 ```

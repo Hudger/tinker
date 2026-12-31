@@ -41,6 +41,6 @@ priv layer Handler: tinker.plugin.Plugin {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, Handler } {
-        tinker.plugin.serve("lawn")
+        tinker.plugin.stdio.serve("lawn")
     }
 }

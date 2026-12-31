@@ -1,5 +1,5 @@
 Package {
     name: "lawn"
     entry: "lawn.main"
-    deps: [Dep { name: "tinker.plugin" }]
+    deps: [Dep { name: "tinker.plugin" }, Dep { name: "tinker.plugin.stdio", caps: [.Stdio] }]
 }

@@ -21,7 +21,8 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
   the pinned build and plan for existing checkpoints before changing it.
 - Use Hudger App's scoped agent grants. Keep endpoint keys, headers, and
   grants out of prompts, snapshots, test fixtures, and process arguments.
-- `plugin/` owns the [native plugin SDK and protocol](docs/plugins.md).
+- `plugin/` owns the [plugin SDK and protocol](docs/plugins.md).
+  Keep standard I/O in `plugin-stdio/`, out of embedding app dependencies.
   The host in `native/` owns enablement, ordering, approval and event delivery.
   Load trusted installations only, never code from a model's workspace.
   Deliver notifications after committing results, not as durable effects.
