@@ -1,0 +1,192 @@
+namespace tinker.plugin.stdio
+
+@derive(Copy, std.Eq)
+priv enum Life { New, Loaded, Enabled }
+
+priv fn failure(id: u64, text: str) -> tinker.plugin.Response {
+    tinker.plugin.Response { id: id, text: text.clone(), failed: true }
+}
+
+priv fn is_kind(kind: str) -> bool {
+    kind == "load" || kind == "enable" || kind == "disable" ||
+        kind == "tool" || kind == "command" || kind == "event"
+}
+
+priv fn is_before(name: str) -> bool {
+    name == "before_tool" || name == "before_model"
+}
+
+priv fn recover_id(line: str) -> u64 {
+    let value = std.json.Value.parse(line) catch { std.json.Bad { .. } => return 0 }
+    if !value.is_object() { return 0 }
+    let .Some(field) = value.get_view("id") else { return 0 }
+    field.to_owned().as_u64() ?? 0
+}
+
+priv fn dispatch(request: tinker.plugin.Request, plugin: str, life: Life) -> (tinker.plugin.Response, Life, bool) needs { tinker.plugin.Plugin } {
+    if request.api != tinker.plugin.API {
+        return (failure(request.id, "Unsupported API version: ${request.api}."), life, false)
+    }
+    if request.plugin != plugin {
+        return (failure(request.id, "Plugin name mismatch."), life, false)
+    }
+    if !is_kind(request.kind) {
+        return (failure(request.id, "Unknown request kind: ${request.kind}."), life, false)
+    }
+    if request.kind == "load" {
+        if life != .New {
+            return (failure(request.id, "Plugin is already loaded."), life, false)
+        }
+        let answer = tinker.plugin.Plugin.load(request)
+        let next: Life = if answer.failed { life } else { .Loaded }
+        return (tinker.plugin.Response { id: request.id, text: answer.text, failed: answer.failed }, next, false)
+    }
+    if request.kind == "enable" {
+        if life == .New {
+            return (failure(request.id, "Plugin is not loaded."), life, false)
+        }
+        if life != .Loaded {
+            return (failure(request.id, "Plugin is already enabled."), life, false)
+        }
+        let answer = tinker.plugin.Plugin.enable(request)
+        let next: Life = if answer.failed { life } else { .Enabled }
+        return (tinker.plugin.Response { id: request.id, text: answer.text, failed: answer.failed }, next, false)
+    }
+    if request.kind == "disable" {
+        if life == .New {
+            return (failure(request.id, "Plugin is not loaded."), life, false)
+        }
+        let answer = tinker.plugin.Plugin.disable(request)
+        return (tinker.plugin.Response { id: request.id, text: answer.text, failed: answer.failed }, life, true)
+    }
+    if life == .New {
+        return (failure(request.id, "Plugin is not loaded."), life, false)
+    }
+    if life != .Enabled {
+        return (failure(request.id, "Plugin is not enabled."), life, false)
+    }
+    if request.kind == "tool" {
+        if request.name.is_empty() {
+            return (failure(request.id, "Missing tool name."), life, false)
+        }
+        let answer = tinker.plugin.Plugin.tool(request)
+        return (tinker.plugin.Response {
+            id: request.id, text: answer.text, failed: answer.failed, state: answer.state, notices: answer.notices,
+        }, life, false)
+    }
+    if request.kind == "command" {
+        if request.name.is_empty() {
+            return (failure(request.id, "Missing command name."), life, false)
+        }
+        let answer = tinker.plugin.Plugin.command(request)
+        return (tinker.plugin.Response { id: request.id, text: answer.text, failed: answer.failed }, life, false)
+    }
+    if !tinker.plugin.builtin_event(request.name) && !request.name.contains(":") {
+        return (failure(request.id, "Unknown event: ${request.name}."), life, false)
+    }
+    let answer = tinker.plugin.Plugin.event(request)
+    if answer.cancel && !is_before(request.name) {
+        return (failure(request.id, "Only before hooks may cancel."), life, false)
+    }
+    (tinker.plugin.Response { id: request.id, text: answer.text, failed: answer.failed, cancel: answer.cancel }, life, false)
+}
+
+priv fn handle_line(line: str, plugin: str, life: Life) -> (tinker.plugin.Response, Life, bool) needs { tinker.plugin.Plugin } {
+    let request = std.json.decode<tinker.plugin.Request>(line) catch {
+        std.json.Bad { .. } => return (failure(recover_id(line), "Invalid request."), life, false),
+    }
+    dispatch(request, plugin, life)
+}
+
+priv fn response_line(response: tinker.plugin.Response) -> Option<str> {
+    let too_big = response.text.len() > tinker.plugin.MAX_RESPONSE_BYTES ||
+        (response.state is .Some(state) && state.len() > tinker.plugin.MAX_RESPONSE_BYTES)
+    if too_big { return .None }
+    let line = std.json.encode(response)
+    if line.len() > tinker.plugin.MAX_RESPONSE_BYTES { return .None }
+    .Some(line)
+}
+
+priv fn write_line(line: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn write_response(response: tinker.plugin.Response) -> bool needs { std.sys.Stdio } {
+    let encoded = response_line(response)
+    let .Some(line) = encoded else { return false }
+    write_line(line)
+}
+
+priv fn newline_at(bytes: std.bytes.Bytes, from: u64) -> Option<u64> {
+    for i in from..bytes.len() {
+        if bytes.byte(i) == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+/// Serve requests on standard input and write one response line to standard
+/// output for each. Returns 0 after `disable` or end of input, and 1 on an I/O
+/// failure or an unterminated request at end of input.
+pub fn serve(plugin: str) -> u8 needs { tinker.plugin.Plugin, std.sys.Stdio } {
+    if plugin.is_empty() {
+        std.sys.Stdio.eprintln("tinker.plugin: empty plugin name")
+        return 1
+    }
+    let buf = std.bytes.Bytes.new()
+    let overflow = false
+    let life = Life.New
+    loop {
+        let found = newline_at(buf, 0)
+        if found is .Some(end) {
+            if overflow || end > tinker.plugin.MAX_REQUEST_BYTES {
+                buf.consume(end + 1)
+                overflow = false
+                if !write_response(failure(0, "Request line exceeds ${tinker.plugin.MAX_REQUEST_BYTES} bytes.")) { return 1 }
+                continue
+            }
+            let line = buf.to_str_range(0, end) catch {
+                std.Malformed { .. } => {
+                    buf.consume(end + 1)
+                    if !write_response(failure(0, "Request is not valid UTF-8.")) { return 1 }
+                    continue
+                },
+            }
+            buf.consume(end + 1)
+            let (response, next_life, stop) = handle_line(line, plugin, life)
+            life = next_life
+            let encoded = response_line(response)
+            if encoded is .Some(out) {
+                if !write_line(out) { return 1 }
+            } else {
+                std.sys.Stdio.eprintln("tinker.plugin: response exceeds ${tinker.plugin.MAX_RESPONSE_BYTES} bytes")
+                return 1
+            }
+            if stop { return 0 }
+            continue
+        }
+        if !overflow && buf.len() > tinker.plugin.MAX_REQUEST_BYTES {
+            overflow = true
+            buf.clear()
+        } else if overflow {
+            buf.clear()
+        }
+        let read = std.sys.Stdio.read_in(mut buf) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("tinker.plugin: failed to read standard input")
+                return 1
+            },
+        }
+        if read == 0 {
+            if overflow {
+                let _ = write_response(failure(0, "Request line exceeds ${tinker.plugin.MAX_REQUEST_BYTES} bytes."))
+                return 1
+            }
+            if buf.len() > 0 {
+                let _ = write_response(failure(0, "Request line is missing its newline."))
+                return 1
+            }
+            return 0
+        }
+    }
+}

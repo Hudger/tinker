@@ -1,0 +1,29 @@
+{
+  "api": 1,
+  "name": "lawn",
+  "version": "1.0.0",
+  "description": "Estimate rectangular lawn areas in square feet.",
+  "publishes": ["measured"],
+  "tools": [
+    {
+      "name": "lawn_area",
+      "description": "Return the area of a rectangle in square feet.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "width": { "type": "integer" },
+          "length": { "type": "integer" }
+        },
+        "required": ["width", "length"],
+        "additionalProperties": false
+      },
+      "approval": false
+    }
+  ],
+  "commands": [
+    {
+      "name": "area",
+      "description": "Print the area of a rectangle in square feet without changing plugin state."
+    }
+  ]
+}

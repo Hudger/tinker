@@ -1,0 +1,51 @@
+namespace tinker.plugin
+
+/// Wire protocol version, matching the manifest `api` field.
+pub const API: u64 = 1
+/// Largest request payload in bytes, excluding the trailing newline.
+pub const MAX_REQUEST_BYTES: u64 = 1_048_576
+/// Largest response payload in bytes, excluding the trailing newline.
+pub const MAX_RESPONSE_BYTES: u64 = 1_048_576
+
+pub fn builtin_event(name: str) -> bool {
+    name == "turn_start" || name == "before_model" || name == "after_model" ||
+        name == "before_tool" || name == "after_tool" || name == "approval" ||
+        name == "turn_end"
+}
+
+/// One newline-delimited request from the host.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Request {
+    api: u64 = 1,
+    id: u64,
+    kind: str,
+    plugin: str,
+    name: str = "",
+    owner: str = "",
+    session: str = "",
+    turn: str = "",
+    key: str = "",
+    revision: u64 = 0,
+    arguments: str = "{}",
+    state: str = "",
+    phase: str = "",
+    failed: bool = false,
+}
+
+/// A named notification for other plugins. The host supplies the publisher prefix.
+@derive(std.Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Notice { name: str, arguments: str = "{}" }
+
+/// The one-line response carrying the request's `id`.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Response {
+    id: u64,
+    text: str = "",
+    failed: bool = false,
+    state: Option<str> = .None,
+    cancel: bool = false,
+    notices: Vec<Notice> = [],
+}

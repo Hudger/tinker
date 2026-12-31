@@ -1,0 +1,5 @@
+Package {
+    name: "tinker.plugin.stdio"
+    caps: [.Stdio]
+    deps: [Dep { name: "tinker.plugin" }]
+}

@@ -1,0 +1,47 @@
+namespace tinker.plugin
+
+/// Outcome of a lifecycle or command callback. These callbacks cannot replace state or cancel.
+@derive(std.Eq)
+pub struct Reply {
+    text: str = "",
+    failed: bool = false,
+}
+
+/// Only tools may replace this plugin's state or publish after a successful commit.
+@derive(std.Eq)
+pub struct ToolReply {
+    text: str = "",
+    failed: bool = false,
+    state: Option<str> = .None,
+    notices: Vec<Notice> = [],
+}
+
+/// Outcome of an event callback. Only before hooks may cancel.
+@derive(std.Eq)
+pub struct EventReply {
+    text: str = "",
+    failed: bool = false,
+    cancel: bool = false,
+}
+
+/// Executable plugin behavior. Override the callbacks this plugin needs;
+/// omitted callbacks keep the defaults below.
+pub service Plugin {
+    /// Called once for `load`, before any other request.
+    fn load(_request: Request) -> Reply { Reply {} }
+    /// Called once for `enable`, after load and before tools, commands and events.
+    fn enable(_request: Request) -> Reply { Reply {} }
+    /// Called once for `disable`. The process replies and then exits.
+    fn disable(_request: Request) -> Reply { Reply {} }
+    /// Called for `tool` with the tool name in `request.name` and its JSON arguments.
+    fn tool(request: Request) -> ToolReply {
+        ToolReply { text: "Unknown tool: ${request.name}", failed: true }
+    }
+    /// Called for host-only `command` with the local command name in `request.name`.
+    fn command(request: Request) -> Reply {
+        Reply { text: "Unknown command: ${request.name}", failed: true }
+    }
+    /// Called for `event` hooks: turn_start, before_model, after_model, before_tool,
+    /// after_tool, approval, turn_end and namespaced notifications.
+    fn event(_request: Request) -> EventReply { EventReply {} }
+}

@@ -38,6 +38,39 @@ priv layer Stop: Extensions {
     fn cancelled(_a: Agent) -> bool { true }
 }
 
+priv layer ReportDecision: Extensions needs { Extensions } {
+    fn invoke(_job: Invocation) -> ToolResult fails { Error } { fail .Transport }
+    fn event(a: Agent, e: Event) -> Option<str> fails { Error } {
+        if e is .AfterTool { name, key, failed } {
+            assert name == "measure" && key == "user/plot/1/0/0"
+            assert a.phase == .Script && a.receipts[0].failed == failed
+            // Make delivery observable, then resume without repeating the decision.
+            fail .Rejected
+        }
+        .None
+    }
+    ..
+}
+
+test "active denial and reconciliation notify after the receipt and never on resume" {
+    provide { Scripted, Interpreter, ReportDecision } {
+        for allow in [false, true] {
+            let a = Agent.new(plan(), "user", "plot")?
+            a.run(.Prompt { id: "start", text: "estimate" })?
+            let key = a.pending()?.key
+            if allow {
+                assert (try a.run(.Approve(key.clone()))) is .Err(.NeedsResolution)
+                assert (try a.run(.Resolve { key, result: ToolResult { text: "verified" } })) is .Err(.Rejected)
+            } else {
+                assert (try a.run(.Deny(key))) is .Err(.Rejected)
+            }
+            assert a.receipts.len() == 1 && a.receipts[0].failed != allow
+            a.run(.Resume)?
+            assert a.phase == .Done
+        }
+    }
+}
+
 priv layer Veto: Extensions needs { Extensions } {
     fn event(a: Agent, event: Event) -> Option<str> fails { Error } {
         if event is .BeforeTool {

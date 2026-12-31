@@ -2,6 +2,8 @@ namespace tinker_cli
 
 priv const HELP: str = """
 Tinker | agent harness
+  tinker plugins
+  tinker command PLUGIN:COMMAND '{"key":"value"}'
   tinker agent "prompt"
   tinker persistent SESSION prompt TURN "prompt"
   tinker persistent SESSION resume | status | cancel
@@ -15,6 +17,8 @@ TINKER_PROTOCOL: chat (default), responses, messages. TINKER_MODE: full (default
 TINKER_HOME: private checkpoint directory; TINKER_ENGINE: absolute path to sandbox/run.mjs.
 Optional: TINKER_FILES (dedicated directory), TINKER_WRITE=1, TINKER_ORIGIN (one fetch origin),
 HUDGER_AGENT_TOKEN (read-only by default), TINKER_HUDGER_WRITES=1. Mutations require approval.
+Trusted native plugins: TINKER_PLUGINS=/private/path, TINKER_ENABLE=name,other.
+TINKER_AUTO_TOOLS=name_tool (comma-separated harmless tools only).
 """
 
 priv fn env(name: str, fallback: str) -> str needs { std.sys.Env } {
@@ -24,6 +28,26 @@ priv fn env(name: str, fallback: str) -> str needs { std.sys.Env } {
 priv fn overlap(a: str, b: str) -> bool {
     let flavor = std.path.host_flavor()
     a == b || std.path.is_under_in(flavor, a, b) || std.path.is_under_in(flavor, b, a)
+}
+
+priv fn selection(name: str) -> Vec<str> needs { std.sys.Env } {
+    let value = env(name, "")
+    if value.is_empty() { return [] }
+    value.split(",")
+}
+
+priv fn registry() -> tinker.native.PluginRegistry
+    needs { std.sys.Env, std.sys.Fs } fails { tinker.Error, std.sys.IoError } {
+    let root = env("TINKER_PLUGINS", "")
+    if !root.is_empty() {
+        let directory = std.sys.Fs.resolve(root)?
+        for path in [env("TINKER_FILES", ""), env("TINKER_HOME", ".tinker")] {
+            if !path.is_empty() && overlap(directory, std.sys.Fs.resolve(path)?) {
+                fail tinker.Error.InvalidConfig
+            }
+        }
+    }
+    tinker.native.PluginRegistry.open(root, selection("TINKER_ENABLE"), selection("TINKER_AUTO_TOOLS"))?
 }
 
 priv fn action(args: Vec<str>) -> tinker.Command fails { tinker.Error } {
@@ -103,6 +127,19 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
         std.sys.Stdio.write_out("$HELP\n")?
         return
     }
+    if args.len() == 1 && args[0] == "plugins" {
+        std.sys.Stdio.write_out("${registry()?.inventory()?}\n")?
+        return
+    }
+    if args.len() == 3 && args[0] == "command" {
+        let result = registry()?.command(env("TINKER_OWNER", "local"), args[1], args[2])?
+        if result.failed {
+            std.sys.Stdio.eprintln(result.text)
+            fail tinker.Error.Rejected
+        }
+        std.sys.Stdio.write_out("${result.text}\n")?
+        return
+    }
     if args.len() < 2 { fail tinker.Error.InvalidInput }
     let store = tinker.native.Persistent {
         directory: env("TINKER_HOME", ".tinker"), owner: env("TINKER_OWNER", "local"), session: args[1].clone(),
@@ -116,6 +153,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
         show(store.control(command)?)?
         return
     }
+    let modules = registry()?
     let protocol: tinker.Protocol = match env("TINKER_PROTOCOL", "chat") {
         "chat" => .Chat, "responses" => .Responses, "messages" => .Messages,
         _ => fail tinker.Error.InvalidConfig,
@@ -172,9 +210,11 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
     let definition = tinker.Definition {
         model, route, mode, plugins, system: env("TINKER_SYSTEM", "You are a helpful assistant."),
     }
+    modules.install(mut definition)?
     provide {
         tinker.native.Http(endpoint), tinker.Empty, tinker.native.CodeMode(engine),
-        tinker.native.Files(root, writable), tinker.native.Network(origin), tinker.native.Hudger(grant)
+        tinker.native.Files(root, writable), tinker.native.Network(origin), tinker.native.Hudger(grant),
+        tinker.native.Modules(modules)
     } {
         invoke(args, store, definition, command)?
     }

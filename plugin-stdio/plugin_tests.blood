@@ -1,0 +1,290 @@
+namespace tinker.plugin.stdio
+
+priv layer Echo: tinker.plugin.Plugin {
+    fn load(_request: tinker.plugin.Request) -> tinker.plugin.Reply { tinker.plugin.Reply { text: "loaded" } }
+    fn enable(_request: tinker.plugin.Request) -> tinker.plugin.Reply { tinker.plugin.Reply { text: "enabled" } }
+    fn disable(_request: tinker.plugin.Request) -> tinker.plugin.Reply { tinker.plugin.Reply { text: "disabled" } }
+    fn tool(request: tinker.plugin.Request) -> tinker.plugin.ToolReply {
+        if request.name != "echo" {
+            return tinker.plugin.ToolReply { text: "Unknown tool: ${request.name}", failed: true }
+        }
+        tinker.plugin.ToolReply { text: request.arguments.clone(), state: .Some("seen:${request.state}") }
+    }
+    fn command(request: tinker.plugin.Request) -> tinker.plugin.Reply {
+        if request.name != "ping" {
+            return tinker.plugin.Reply { text: "Unknown command: ${request.name}", failed: true }
+        }
+        tinker.plugin.Reply { text: "pong:${request.arguments}" }
+    }
+    fn event(request: tinker.plugin.Request) -> tinker.plugin.EventReply {
+        tinker.plugin.EventReply { text: "event:${request.name}", cancel: request.name == "before_tool" }
+    }
+}
+
+priv layer Defaults: tinker.plugin.Plugin {}
+
+priv layer CancelAll: tinker.plugin.Plugin {
+    fn event(_request: tinker.plugin.Request) -> tinker.plugin.EventReply { tinker.plugin.EventReply { cancel: true } }
+}
+
+priv layer RefuseLoad: tinker.plugin.Plugin {
+    fn load(_request: tinker.plugin.Request) -> tinker.plugin.Reply { tinker.plugin.Reply { text: "load refused", failed: true } }
+}
+
+priv layer RefuseEnable: tinker.plugin.Plugin {
+    fn enable(_request: tinker.plugin.Request) -> tinker.plugin.Reply { tinker.plugin.Reply { text: "enable refused", failed: true } }
+}
+
+priv layer BigTool: tinker.plugin.Plugin {
+    fn tool(_request: tinker.plugin.Request) -> tinker.plugin.ToolReply {
+        let text = "x"
+        for _ in 0..21 {
+            text = "$text$text"
+        }
+        tinker.plugin.ToolReply { text: text, state: .Some("never") }
+    }
+}
+
+test "serve echoes ids, routes callbacks and permits state and cancel only where allowed" {
+    provide { std.sys.Stdio.Capture, Echo } {
+        std.sys.Stdio.Capture.feed_text(r#"{"api":1,"id":1,"kind":"load","plugin":"demo"}
+{"api":1,"id":2,"kind":"enable","plugin":"demo"}
+{"api":1,"id":3,"kind":"tool","plugin":"demo","name":"echo","arguments":"{\"a\":1}","state":"old","owner":"o","session":"s","turn":"t","key":"k","revision":2}
+{"api":1,"id":4,"kind":"command","plugin":"demo","name":"ping","arguments":"{}"}
+{"api":1,"id":5,"kind":"event","plugin":"demo","name":"before_tool"}
+{"api":1,"id":6,"kind":"event","plugin":"demo","name":"turn_start"}
+{"api":1,"id":7,"kind":"disable","plugin":"demo"}
+"#)
+        assert serve("demo") == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.split("\n")
+        assert lines.len() == 8
+        let load = std.json.decode<tinker.plugin.Response>(lines[0])?
+        assert load.id == 1 && load.text == "loaded" && !load.failed && load.state.is_none() && !load.cancel
+        let enable = std.json.decode<tinker.plugin.Response>(lines[1])?
+        assert enable.id == 2 && enable.text == "enabled" && !enable.failed && enable.state.is_none()
+        let tool = std.json.decode<tinker.plugin.Response>(lines[2])?
+        assert tool.id == 3 && tool.text == r#"{"a":1}"# && !tool.failed
+        assert tool.state == .Some("seen:old") && !tool.cancel
+        let command = std.json.decode<tinker.plugin.Response>(lines[3])?
+        assert command.id == 4 && command.text == "pong:{}" && !command.failed && command.state.is_none()
+        let before = std.json.decode<tinker.plugin.Response>(lines[4])?
+        assert before.id == 5 && before.text == "event:before_tool" && before.cancel && before.state.is_none()
+        let start = std.json.decode<tinker.plugin.Response>(lines[5])?
+        assert start.id == 6 && start.text == "event:turn_start" && !start.cancel
+        let disable = std.json.decode<tinker.plugin.Response>(lines[6])?
+        assert disable.id == 7 && disable.text == "disabled" && !disable.failed
+    }
+}
+
+test "default callbacks succeed for lifecycle and events and fail unknown tools and commands" {
+    provide { std.sys.Stdio.Capture, Defaults } {
+        std.sys.Stdio.Capture.feed_text(r#"{"api":1,"id":1,"kind":"load","plugin":"demo"}
+{"api":1,"id":2,"kind":"enable","plugin":"demo"}
+{"api":1,"id":3,"kind":"tool","plugin":"demo","name":"missing","arguments":"{}"}
+{"api":1,"id":4,"kind":"command","plugin":"demo","name":"missing","arguments":"{}"}
+{"api":1,"id":5,"kind":"event","plugin":"demo","name":"turn_start"}
+{"api":1,"id":6,"kind":"event","plugin":"demo","name":"before_model"}
+{"api":1,"id":7,"kind":"event","plugin":"demo","name":"after_model"}
+{"api":1,"id":8,"kind":"event","plugin":"demo","name":"before_tool"}
+{"api":1,"id":9,"kind":"event","plugin":"demo","name":"after_tool"}
+{"api":1,"id":10,"kind":"event","plugin":"demo","name":"approval"}
+{"api":1,"id":11,"kind":"event","plugin":"demo","name":"turn_end"}
+{"api":1,"id":12,"kind":"disable","plugin":"demo"}
+"#)
+        assert serve("demo") == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.split("\n")
+        assert lines.len() == 13
+        let load = std.json.decode<tinker.plugin.Response>(lines[0])?
+        assert load.id == 1 && !load.failed && load.text.is_empty()
+        let enable = std.json.decode<tinker.plugin.Response>(lines[1])?
+        assert enable.id == 2 && !enable.failed && enable.text.is_empty()
+        let tool = std.json.decode<tinker.plugin.Response>(lines[2])?
+        assert tool.id == 3 && tool.failed && tool.text == "Unknown tool: missing" && tool.state.is_none()
+        let command = std.json.decode<tinker.plugin.Response>(lines[3])?
+        assert command.id == 4 && command.failed && command.text == "Unknown command: missing" && command.state.is_none()
+        for i in 4..11 {
+            let event = std.json.decode<tinker.plugin.Response>(lines[i])?
+            assert event.id == i + 1 && !event.failed && event.text.is_empty() && !event.cancel
+        }
+        let disable = std.json.decode<tinker.plugin.Response>(lines[11])?
+        assert disable.id == 12 && !disable.failed && disable.text.is_empty()
+    }
+}
+
+test "lifecycle and protocol checks reject mismatches without advancing" {
+    provide { std.sys.Stdio.Capture, Defaults } {
+        std.sys.Stdio.Capture.feed_text(r#"{"id":1,"kind":"enable","plugin":"demo"}
+{"id":2,"kind":"tool","plugin":"demo","name":"x","arguments":"{}"}
+{"id":3,"kind":"disable","plugin":"demo"}
+{"api":2,"id":4,"kind":"load","plugin":"demo"}
+{"api":1,"id":5,"kind":"load","plugin":"other"}
+{"api":1,"id":6,"kind":"LOAD","plugin":"demo"}
+{"api":1,"id":7,"kind":"load","plugin":"demo"}
+{"api":1,"id":8,"kind":"load","plugin":"demo"}
+{"api":1,"id":9,"kind":"tool","plugin":"demo","name":"x","arguments":"{}"}
+{"api":1,"id":10,"kind":"disable","plugin":"demo"}
+"#)
+        assert serve("demo") == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.split("\n")
+        assert lines.len() == 11
+        let cases = [
+            "Plugin is not loaded.", "Plugin is not loaded.", "Plugin is not loaded.",
+            "Unsupported API version: 2.", "Plugin name mismatch.", "Unknown request kind: LOAD.",
+        ]
+        for i in 0..6 {
+            let r = std.json.decode<tinker.plugin.Response>(lines[i])?
+            assert r.id == i + 1 && r.failed && r.text == cases[i] && r.state.is_none() && !r.cancel
+        }
+        let load = std.json.decode<tinker.plugin.Response>(lines[6])?
+        assert load.id == 7 && !load.failed
+        let duplicate = std.json.decode<tinker.plugin.Response>(lines[7])?
+        assert duplicate.id == 8 && duplicate.failed && duplicate.text == "Plugin is already loaded."
+        let tool = std.json.decode<tinker.plugin.Response>(lines[8])?
+        assert tool.id == 9 && tool.failed && tool.text == "Plugin is not enabled."
+        let disable = std.json.decode<tinker.plugin.Response>(lines[9])?
+        assert disable.id == 10 && !disable.failed
+    }
+}
+
+test "serve recovers ids for malformed requests and rejects unknown fields" {
+    provide { std.sys.Stdio.Capture, Defaults } {
+        std.sys.Stdio.Capture.feed_text(r#"not json
+{"id":42,"kind":"load"}
+{"api":1,"id":43,"kind":"load","plugin":"demo","extra":true}
+{"api":1,"id":44,"kind":"load","plugin":"demo"}
+{"api":1,"id":45,"kind":"enable","plugin":"demo"}
+{"api":1,"id":46,"kind":"enable","plugin":"demo"}
+{"api":1,"id":47,"kind":"disable","plugin":"demo"}
+"#)
+        assert serve("demo") == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.split("\n")
+        assert lines.len() == 8
+        let bad = std.json.decode<tinker.plugin.Response>(lines[0])?
+        assert bad.id == 0 && bad.failed && bad.text == "Invalid request."
+        let missing = std.json.decode<tinker.plugin.Response>(lines[1])?
+        assert missing.id == 42 && missing.failed && missing.text == "Invalid request."
+        let extra = std.json.decode<tinker.plugin.Response>(lines[2])?
+        assert extra.id == 43 && extra.failed && extra.text == "Invalid request."
+        let load = std.json.decode<tinker.plugin.Response>(lines[3])?
+        assert load.id == 44 && !load.failed
+        let enable = std.json.decode<tinker.plugin.Response>(lines[4])?
+        assert enable.id == 45 && !enable.failed
+        let duplicate = std.json.decode<tinker.plugin.Response>(lines[5])?
+        assert duplicate.id == 46 && duplicate.failed && duplicate.text == "Plugin is already enabled."
+        let disable = std.json.decode<tinker.plugin.Response>(lines[6])?
+        assert disable.id == 47 && !disable.failed
+    }
+}
+
+test "only before hooks may cancel and only known events are accepted" {
+    provide { std.sys.Stdio.Capture, CancelAll } {
+        std.sys.Stdio.Capture.feed_text(r#"{"api":1,"id":1,"kind":"load","plugin":"demo"}
+{"api":1,"id":2,"kind":"enable","plugin":"demo"}
+{"api":1,"id":3,"kind":"event","plugin":"demo","name":"before_model"}
+{"api":1,"id":4,"kind":"event","plugin":"demo","name":"before_tool"}
+{"api":1,"id":5,"kind":"event","plugin":"demo","name":"turn_start"}
+{"api":1,"id":6,"kind":"event","plugin":"demo","name":"after_tool"}
+{"api":1,"id":7,"kind":"event","plugin":"demo","name":"approval"}
+{"api":1,"id":8,"kind":"event","plugin":"demo","name":"turn_end"}
+{"api":1,"id":9,"kind":"event","plugin":"demo","name":"commit"}
+{"api":1,"id":10,"kind":"event","plugin":"demo","name":"bogus"}
+{"api":1,"id":11,"kind":"disable","plugin":"demo"}
+"#)
+        assert serve("demo") == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.split("\n")
+        assert lines.len() == 12
+        for i in 2..4 {
+            let r = std.json.decode<tinker.plugin.Response>(lines[i])?
+            assert r.id == i + 1 && !r.failed && r.cancel && r.state.is_none()
+        }
+        for i in 4..8 {
+            let r = std.json.decode<tinker.plugin.Response>(lines[i])?
+            assert r.id == i + 1 && r.failed && r.text == "Only before hooks may cancel." && !r.cancel
+        }
+        let commit = std.json.decode<tinker.plugin.Response>(lines[8])?
+        assert commit.id == 9 && commit.failed && commit.text == "Unknown event: commit."
+        let bogus = std.json.decode<tinker.plugin.Response>(lines[9])?
+        assert bogus.id == 10 && bogus.failed && bogus.text == "Unknown event: bogus."
+        let disable = std.json.decode<tinker.plugin.Response>(lines[10])?
+        assert disable.id == 11 && !disable.failed
+    }
+}
+
+test "oversized responses and request lines fail with bounded output" {
+    provide { std.sys.Stdio.Capture, BigTool } {
+        std.sys.Stdio.Capture.feed_text(r#"{"api":1,"id":1,"kind":"load","plugin":"demo"}
+{"api":1,"id":2,"kind":"enable","plugin":"demo"}
+{"api":1,"id":3,"kind":"tool","plugin":"demo","name":"echo","arguments":"{}"}
+{"api":1,"id":4,"kind":"disable","plugin":"demo"}
+"#)
+        assert serve("demo") == 1
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        let lines = output.split("\n")
+        assert lines.len() == 3
+        let load = std.json.decode<tinker.plugin.Response>(lines[0])?
+        assert load.id == 1 && !load.failed
+        let enable = std.json.decode<tinker.plugin.Response>(lines[1])?
+        assert enable.id == 2 && !enable.failed
+        assert output.len() <= tinker.plugin.MAX_RESPONSE_BYTES * 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("response exceeds")
+    }
+    provide { std.sys.Stdio.Capture, Defaults } {
+        let huge = "x"
+        for _ in 0..21 {
+            huge = "$huge$huge"
+        }
+        std.sys.Stdio.Capture.feed_text(huge)
+        std.sys.Stdio.Capture.feed_text("\n")
+        std.sys.Stdio.Capture.feed_text(r#"{"api":1,"id":2,"kind":"load","plugin":"demo"}
+{"api":1,"id":3,"kind":"enable","plugin":"demo"}
+{"api":1,"id":4,"kind":"disable","plugin":"demo"}
+"#)
+        assert serve("demo") == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.split("\n")
+        assert lines.len() == 5
+        let big = std.json.decode<tinker.plugin.Response>(lines[0])?
+        assert big.id == 0 && big.failed && big.text == "Request line exceeds 1048576 bytes." && big.state.is_none()
+        let load = std.json.decode<tinker.plugin.Response>(lines[1])?
+        assert load.id == 2 && !load.failed
+        let enable = std.json.decode<tinker.plugin.Response>(lines[2])?
+        assert enable.id == 3 && !enable.failed
+        let disable = std.json.decode<tinker.plugin.Response>(lines[3])?
+        assert disable.id == 4 && !disable.failed
+    }
+}
+
+test "failed load and enable do not advance lifecycle and disable still stops a loaded plugin" {
+    provide { std.sys.Stdio.Capture, RefuseLoad } {
+        std.sys.Stdio.Capture.feed_text(r#"{"api":1,"id":1,"kind":"load","plugin":"demo"}
+{"api":1,"id":2,"kind":"load","plugin":"demo"}
+{"api":1,"id":3,"kind":"enable","plugin":"demo"}
+"#)
+        assert serve("demo") == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.split("\n")
+        assert lines.len() == 4
+        let first = std.json.decode<tinker.plugin.Response>(lines[0])?
+        assert first.id == 1 && first.failed && first.text == "load refused"
+        let retry = std.json.decode<tinker.plugin.Response>(lines[1])?
+        assert retry.id == 2 && retry.failed && retry.text == "load refused"
+        let enable = std.json.decode<tinker.plugin.Response>(lines[2])?
+        assert enable.id == 3 && enable.failed && enable.text == "Plugin is not loaded."
+    }
+    provide { std.sys.Stdio.Capture, RefuseEnable } {
+        std.sys.Stdio.Capture.feed_text(r#"{"api":1,"id":1,"kind":"load","plugin":"demo"}
+{"api":1,"id":2,"kind":"enable","plugin":"demo"}
+{"api":1,"id":3,"kind":"tool","plugin":"demo","name":"x","arguments":"{}"}
+{"api":1,"id":4,"kind":"disable","plugin":"demo"}
+"#)
+        assert serve("demo") == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.split("\n")
+        assert lines.len() == 5
+        let load = std.json.decode<tinker.plugin.Response>(lines[0])?
+        assert load.id == 1 && !load.failed
+        let enable = std.json.decode<tinker.plugin.Response>(lines[1])?
+        assert enable.id == 2 && enable.failed && enable.text == "enable refused"
+        let tool = std.json.decode<tinker.plugin.Response>(lines[2])?
+        assert tool.id == 3 && tool.failed && tool.text == "Plugin is not enabled."
+        let disable = std.json.decode<tinker.plugin.Response>(lines[3])?
+        assert disable.id == 4 && !disable.failed && disable.text.is_empty()
+    }
+}

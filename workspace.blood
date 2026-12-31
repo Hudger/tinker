@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["core", "native", "cli", "examples"]
+    members: ["core", "native", "cli", "examples", "plugin", "plugin-stdio", "examples/lawn"]
 }
