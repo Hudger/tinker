@@ -25,7 +25,7 @@ target/tinker persistent estimate42 status
 | Maximum input | 922,000 |
 | Maximum output, including reasoning | 128,000 |
 
-The provider counts tokens and enforces the window. Tinker sends the conversation and tools without silently dropping older turns. `TINKER_MAX_TOKENS` controls **output**, not context. Set it to `8192` for a smaller reply budget. The CLI defaults to 128,000 for Luna and 4,096 for other models. `0` omits the output cap on OpenAI-compatible endpoints. `persistent … status` reports the saved profile and cumulative session usage, not the number of tokens in the current request.
+The provider counts tokens and enforces the window. Tinker sends the conversation and tools without silently dropping older turns. `TINKER_MAX_TOKENS` controls **output**, not context. Set it to `8192` for a smaller reply budget. The CLI defaults to 128,000 for Luna on Responses or Chat Completions and 4,096 for all other configurations, including Messages. `0` omits the output cap on OpenAI-compatible endpoints. `persistent … status` reports the saved profile and cumulative session usage, not the number of tokens in the current request.
 
 ## Other models and endpoints
 
@@ -93,6 +93,8 @@ target/tinker persistent estimate42 cancel          # stop the turn
 The persistent CLI records `deny`, `resolve`, `reject`, and `cancel` locally without needing model credentials or a working MCP grant. Use `resume` to continue after a denial or reconciliation. Approving and resuming always recheck the live configuration. The ephemeral CLI asks for `approve` on stdin. In an application, feed a trusted human decision back through the typed command; don't give these operations to the model.
 
 - A provider attempt is recorded before dispatch. Explicit resume can repeat an interrupted model request and may incur another charge. Default limits: 3 attempts per request, 16 model rounds and 32 calls per turn (including nested calls). The native adapter automatically retries throttling and service unavailability, not timeouts.
-- Before a tool effect, Tinker saves the call and any suspended VM. A completed result and plugin state are saved together. A crash in between yields `NeedsResolution`, **not** an automatic retry. Inspect the external system using the operation key. Supply the observed result with `resolve KEY 'result'` or the observed failure with `reject KEY 'reason'`, after `persistent SESSION`. This is not an exactly-once guarantee for external systems.
+- Before a tool effect, Tinker saves the call and any suspended VM. A completed result and plugin state are saved together. A crash in between yields `NeedsResolution`, **not** an automatic retry. Inspect the external system using the operation key.
+- **If plugin state changed**, use the [embedding API](embedding.md#run-a-turn) to supply the confirmed state in `ToolResult.state` with `.Resolve`. The CLI leaves the previous state intact.
+- Otherwise, append `resolve KEY 'result'` or `reject KEY 'reason'` to `persistent SESSION` to record the observed success or failure.
 - `Busy` means another writer holds the session lock. `Conflict` covers stale decisions, a different active turn, or changed configuration. `Limit` requires stopping or starting a new turn after cancellation. Storage errors require reloading the last checkpoint. Never patch snapshots to force a resume.
 - Snapshots are plaintext with owner/session checks and a corruption checksum, not a trust boundary. Use private local storage with stable file locking, rename and fsync. Keep the same model, routing, plugin contracts and Psychoscript build when resuming. There is no background daemon: the host drives each run.

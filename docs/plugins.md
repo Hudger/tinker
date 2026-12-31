@@ -96,7 +96,7 @@ One process per enabled plugin lives for the active drive or operator command. A
 | `after_model` | Model reply accepted and committed. |
 | `approval` | The agent has paused for a human decision. |
 | `before_tool` | After any required approval, before marking the call as executing. A veto becomes a failed result; no handler runs. |
-| `after_tool` | Tool result or veto committed. Includes the stable operation `key` and `failed` flag. |
+| `after_tool` | The active driver committed a tool result, veto, denial or reconciliation. Includes the operation `key` and `failed` flag. Cancelling a turn does not emit this event for skipped calls. |
 | `publisher:name` | After `after_tool` on a successful tool. Only explicitly declared data is forwarded. |
 | `turn_end` | The driver reached done or cancelled, not merely paused. |
 
@@ -106,7 +106,12 @@ Events are synchronous, **not a durable queue**. Before hooks can run again on a
 
 ### State and recovery
 
-`tool(request)` receives only that plugin's previous `request.state` plus its own call arguments and identifiers. Return `ToolReply { text, state: .Some(next) }` to replace the state with the receipt. Omit `state` to leave it unchanged. The invocation key, not the line number, is the idempotency key for external effects. Return `failed: true` only for a known failure. A missing, oversized or malformed tool response after dispatch requires [reconciliation](cli.md#stop-approve-recover), never a blind retry.
+`tool(request)` receives only that plugin's previous `request.state` plus its own call arguments and identifiers. Return `ToolReply { text, state: .Some(next) }` to replace the state with the receipt. Omit `state` to leave it unchanged. The invocation key, not the line number, is the idempotency key for external effects. Return `failed: true` only for a known failure.
+
+Check the saved session before deciding how to recover:
+
+- **No receipt:** If Tinker cannot read a valid tool response after dispatch, it reports `NeedsResolution`. [Reconcile the outcome](cli.md#stop-approve-recover) instead of retrying the call.
+- **Receipt saved:** Tinker checks the notice count, declared names and payloads after committing the result and state. Too many notices cause `Limit`; an undeclared name or invalid payload causes `InvalidReply`. Neither error undoes the tool call. Some notices may already have reached listeners.
 
 Tinker binds persistent sessions to the enabled plugin definitions, manifest and executable digests, and effective approvals. Keep old builds available to finish a pending session. If they change, `Conflict` prevents resuming under the replacement. Start a new session for upgrades; there is no automatic state migration. A digest identifies the build, not its publisher.
 
@@ -123,4 +128,8 @@ provide { tinker.native.Http(endpoint), tinker.Empty, tinker.native.CodeMode(eng
 
 For durable execution pass the installed definition to `Persistent.run` instead. Place `Modules` outside the tool layers and give each active driver its own scope. Open a fresh registry against a trusted, stable directory before each run. The library also exposes `registry.inventory()` and `registry.command(owner, "lawn:area", arguments)`.
 
-Any executable can implement the [wire records](../plugin/protocol.blood). The host starts `plugin` directly in its installation directory with an empty environment. Use UTF-8 JSON lines on stdin/stdout, exactly one reply per request, no unsolicited output. Each side is limited to 1 MiB per line excluding LF. The host allows 10 seconds per exchange and 1 second for `disable`. `kind` is `load`, `enable`, `tool`, `event`, `command` or `disable`. Echo `id`. Only `tool` may set `state` or publish notices; only `before_model` and `before_tool` events may return `cancel: true`. See the [SDK callbacks](../plugin/service.blood) and [integration tests](../tests/plugins.test.mjs).
+Any executable can implement the [wire records](../plugin/protocol.blood). The host starts `plugin` directly in its installation directory with an empty environment. Use UTF-8 JSON lines on stdin/stdout, exactly one reply per request, no unsolicited output. Each side is limited to 1 MiB per line excluding LF.
+
+The host allows 10 seconds per exchange except for `disable`. Reply to `disable` within 1 second. The host then closes stdin and waits up to 250 ms for the process to exit with code 0.
+
+`kind` is `load`, `enable`, `tool`, `event`, `command` or `disable`. Echo `id`. Only `tool` may set `state` or publish notices; only `before_model` and `before_tool` events may return `cancel: true`. See the [SDK callbacks](../plugin/service.blood) and [integration tests](../tests/plugins.test.mjs).
