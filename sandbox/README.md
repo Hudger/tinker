@@ -1,6 +1,6 @@
 <!-- readme:header:start -->
-![Sandbox: A thin Node bridge to Psychoscript.](../docs/readme/tinker-sandbox-light.webp#gh-light-mode-only)
-![Sandbox: A thin Node bridge to Psychoscript.](../docs/readme/tinker-sandbox-dark.webp#gh-dark-mode-only)
+[![Sandbox: A thin Node bridge to Psychoscript.](../docs/readme/tinker-sandbox-light.webp)](../docs/readme/tinker-sandbox-light.webp#gh-light-mode-only)
+[![Sandbox: A thin Node bridge to Psychoscript.](../docs/readme/tinker-sandbox-dark.webp)](../docs/readme/tinker-sandbox-dark.webp#gh-dark-mode-only)
 <!-- readme:header:end -->
 
 # Tinker sandbox bridge

@@ -1,6 +1,6 @@
 <!-- readme:header:start -->
-![Tinker: An embeddable agent harness for Blood.](docs/readme/tinker-light.webp#gh-light-mode-only)
-![Tinker: An embeddable agent harness for Blood.](docs/readme/tinker-dark.webp#gh-dark-mode-only)
+[![Tinker: An embeddable agent harness for Blood.](docs/readme/tinker-light.webp)](docs/readme/tinker-light.webp#gh-light-mode-only)
+[![Tinker: An embeddable agent harness for Blood.](docs/readme/tinker-dark.webp)](docs/readme/tinker-dark.webp#gh-dark-mode-only)
 <!-- readme:header:end -->
 
 # Tinker
