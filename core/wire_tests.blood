@@ -323,6 +323,11 @@ test "messages request closes a final result group without an empty text block" 
     assert root.get_view("tools").is_none()
 }
 
+test "chat gateways can serialize absent optional fields as null" {
+    let body = r#"{"choices":[{"message":{"content":"hello","tool_calls":null},"finish_reason":"stop"}],"usage":null}"#
+    assert parse_reply(.Chat, body)? == Reply { text: "hello" }
+}
+
 test "chat reply accepts null content beside tool calls" {
     let body = r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
     let reply = parse_reply(.Chat, body)?

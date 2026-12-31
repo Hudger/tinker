@@ -8,6 +8,7 @@ Tinker | agent harness
   tinker persistent SESSION approve KEY | deny KEY
   tinker persistent SESSION resolve KEY "observed result"
   tinker persistent SESSION reject KEY "observed failure"
+  deny, resolve, reject and cancel only record a decision. Use resume to continue.
 
 Set TINKER_MODEL and TINKER_URL (full endpoint), TINKER_API_KEY if needed.
 TINKER_PROTOCOL: chat (default), responses, messages. TINKER_MODE: full (default), direct.
@@ -111,6 +112,10 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
         return
     }
     let command = action(args)?
+    if command is .Cancel | .Deny(_) | .Resolve { .. } {
+        show(store.control(command)?)?
+        return
+    }
     let protocol: tinker.Protocol = match env("TINKER_PROTOCOL", "chat") {
         "chat" => .Chat, "responses" => .Responses, "messages" => .Messages,
         _ => fail tinker.Error.InvalidConfig,

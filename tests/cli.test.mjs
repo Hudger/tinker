@@ -88,7 +88,7 @@ test('real VM resumes across CLI processes, gating each nested effect exactly on
 
 test('an ambiguous POST is not resubmitted; resolution resumes the suspended program', async t => {
   let writes = 0
-  const {origin, cli} = await fixture(t, (req, body, res) => {
+  const {origin, cli, env} = await fixture(t, (req, body, res) => {
     if (req.url === '/write') { writes++; res.destroy(); return }
     if (body.messages.at(-1).role === 'tool') return answer(body.messages.at(-1).content)
     return execute(`return (await (await fetch('${origin}/write', {method:'POST',body:'{}'})).json()).id`)
@@ -99,7 +99,10 @@ test('an ambiguous POST is not resubmitted; resolution resumes the suspended pro
   await assert.rejects(step('resume'), /NeedsResolution/)
   assert.equal(JSON.parse(await step('status')).key, pending.key)
   const receipt = JSON.stringify({status: 200, text: '{"id":17}'})
-  assert.equal(await step('resolve', pending.key, receipt), '17')
+  delete env.TINKER_URL
+  assert.equal(JSON.parse(await step('resolve', pending.key, receipt)).phase, 'Phase.Script')
+  env.TINKER_URL = origin + '/chat'
+  assert.equal(await step('resume'), '17')
   assert.equal(writes, 1)
 })
 
@@ -151,4 +154,55 @@ test('a killed model attempt releases the writer and resumes the same turn', {ti
   assert.equal(agent.phase, 'Requesting')
   assert.equal(await cli('persistent', 'one', 'resume'), 'resumed')
   assert.equal(requests, 2)
+})
+
+test('revoked MCP cannot approve; offline deny and cancel still commit without discovery', async t => {
+  let revoked = false, discovery = 0, models = 0
+  const {env, cli, origin} = await fixture(t, (req, body, res) => {
+    if (req.url === '/mcp') {
+      assert.equal(req.headers.authorization, 'Bearer fixture-grant')
+      assert.equal(body.method, 'tools/list')
+      discovery++
+      if (revoked) { res.writeHead(401); res.end(); return }
+      const tools = ['get_workspace', 'create_task'].map(name => ({
+        name, description: name, inputSchema: {type: 'object'}
+      }))
+      return {jsonrpc: '2.0', id: 1, result: {tools}}
+    }
+    models++
+    assert.ok(body.tools.some(tool => tool.function.name === 'create_task'))
+    return {choices: [{finish_reason: 'tool_calls', message: {tool_calls: [
+      {type: 'function', id: 'write', function: {name: 'create_task', arguments: '{"title":"seed","request_id":"a"}'}}
+    ]}}]}
+  })
+  Object.assign(env, {TINKER_MODE:'direct', HUDGER_MCP_URL: origin + '/mcp',
+    HUDGER_AGENT_TOKEN:'fixture-grant', TINKER_HUDGER_WRITES:'1'})
+  const step = (...args) => cli('persistent', 'sale', ...args)
+  const pending = JSON.parse(await step('prompt', 'one', 'create'))
+  assert.equal(pending.tool, 'create_task')
+  revoked = true
+  await assert.rejects(step('approve', pending.key), /Unauthorized/)
+  assert.equal(JSON.parse(await step('deny', pending.key)).phase, 'Phase.Model')
+  delete env.TINKER_URL
+  assert.equal(JSON.parse(await step('cancel')).phase, 'Phase.Cancelled')
+  assert.equal(discovery, 2)
+  assert.equal(models, 1)
+})
+
+test('missing parent and missing delete target return failed tool results, not uncertain effects', async t => {
+  const {cli} = await fixture(t, (_, body) => {
+    if (body.messages.at(-1).role === 'tool') return answer(body.messages.at(-1).content)
+    return execute(`
+      let failed = 0
+      try { await Bun.write('missing/quote', 'text') } catch { failed++ }
+      try { await Bun.file('absent').delete() } catch { failed++ }
+      return failed
+    `)
+  })
+  const step = (...args) => cli('persistent', 'missing', ...args)
+  const first = JSON.parse(await step('prompt', 'go', 'test'))
+  assert.equal(first.tool, 'write_file')
+  const second = JSON.parse(await step('approve', first.key))
+  assert.equal(second.tool, 'delete_file')
+  assert.equal(await step('approve', second.key), '2')
 })

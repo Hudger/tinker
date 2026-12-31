@@ -132,7 +132,16 @@ priv fn file_call(root: str, writable: bool, call: tinker.Call) -> str
         let w = std.json.decode<Write>(call.arguments)?
         if w.text.len() > 1048576 { fail tinker.Error.Limit }
         let path = file_path(root, w.path)?
-        std.sys.write_text(path, w.text)?
+        let file = std.sys.AtomicFile.create(path, 384)?
+        let written = try file.write_all(std.bytes.of_str(w.text))
+        if written is .Err(e) {
+            file.abort()
+            fail e
+        }
+        file.commit_durable_staged(.Stable) catch {
+            std.sys.AtomicCommitError.SyncDir(_) => fail tinker.Error.Storage,
+            e => fail e.into_io_error(),
+        }
         return "${w.text.len()}"
     }
     let path = file_path(root, std.json.decode<FilePath>(call.arguments)?.path)?
@@ -144,7 +153,10 @@ priv fn file_call(root: str, writable: bool, call: tinker.Call) -> str
         return if std.sys.Fs.exists(path)? { r#"{"exists":true}"# } else { r#"{"exists":false}"# }
     }
     if writable && call.name == "delete_file" {
-        std.sys.Fs.remove(path)?
+        std.sys.Fs.remove(path) catch {
+            std.sys.IoError { kind: .NotFound | .Denied | .NotDir | .IsDir | .NotPermitted | .Invalid, .. } => fail tinker.Error.Rejected,
+            _ => fail tinker.Error.Storage,
+        }
         return "true"
     }
     fail tinker.Error.Unauthorized
@@ -154,10 +166,8 @@ pub layer Files(root: str, writable: bool): tinker.Extensions needs { tinker.Ext
     fn invoke(job: tinker.Invocation) -> tinker.ToolResult fails { tinker.Error } {
         if job.plugin != "files" { return tinker.Extensions.invoke(job)? }
         let text = file_call(root, writable, job.call) catch {
-            std.sys.IoError { .. } => {
-                if job.call.name == "write_file" || job.call.name == "delete_file" { fail .Storage }
-                return tinker.ToolResult { text: "File unavailable.", failed: true }
-            },
+            tinker.Error.Storage => fail .Storage,
+            std.sys.IoError { .. } => return tinker.ToolResult { text: "File unavailable.", failed: true },
             std.json.Bad { .. } | std.Malformed { .. } => return tinker.ToolResult { text: "Invalid file input.", failed: true },
             e => return tinker.ToolResult { text: "File operation: $e", failed: true },
         }

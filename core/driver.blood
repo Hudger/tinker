@@ -63,6 +63,13 @@ priv fn apply_command(mut a: Agent, command: Command) -> bool fails { Error } {
     true
 }
 
+/// Record a host-only decision without evaluating a script, model, or tool.
+/// In particular, a revoked grant must not prevent stopping an existing job.
+pub fn Agent.control(mut a: Agent, command: Command) needs { Journal, Extensions } fails { Error } {
+    if !(command is .Cancel | .Deny(_) | .Resolve { .. }) { fail .InvalidInput }
+    if apply_command(mut a, command)? { commit(mut a)? }
+}
+
 priv fn accept_reply(mut a: Agent, reply: Reply) fails { Error } {
     check_reply(a, reply)?
     a.rounds += 1

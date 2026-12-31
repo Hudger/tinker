@@ -12,6 +12,9 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
   uncertain tool effect, invent a receipt, or accept checkpoints from clients.
   A script's VM keys are local to that script; use the Blood invocation key
   for external idempotency.
+- Keep cancellation, denial and reconciliation available offline through
+  `Persistent.control`. Approval and resume require the original definition
+  and revalidated access.
 - Keep tool policy and I/O in Blood. `sandbox/` only binds Psychoscript.
   Interpreter upgrades can invalidate suspended sessions; test resume with
   the pinned build and plan for existing checkpoints before changing it.

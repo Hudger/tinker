@@ -399,6 +399,7 @@ priv fn make_call(move id: str, move name: str, move arguments: str) -> Call fai
 
 priv fn read_usage(root: std.json.Value, input_key: str, output_key: str, mut reply: Reply) fails { Error } {
     let .Some(usage) = optional_field(root, "usage") else { return }
+    if usage.is_null() { return }
     if !usage.is_object() {
         fail .InvalidReply
     }
@@ -431,7 +432,7 @@ priv fn parse_chat(root: std.json.Value) -> Reply fails { Error } {
     }
     let reply = Reply { text: nullable_string(message, "content")? }
     let tool_calls = optional_field(message, "tool_calls")
-    if tool_calls is .Some(calls) {
+    if tool_calls is .Some(calls) && !calls.is_null() {
         if !calls.is_array() {
             fail .InvalidReply
         }

@@ -85,7 +85,7 @@ target/tinker persistent estimate42 resume
 target/tinker persistent estimate42 cancel
 ```
 
-The ephemeral CLI asks for `approve` on stdin. In an application, feed a trusted human decision back through the typed command; don't give these operations to the model.
+The persistent CLI records `deny`, `resolve`, `reject`, and `cancel` locally without needing model credentials or a working MCP grant. Use `resume` to continue after a denial or reconciliation. Approving and resuming always recheck the live configuration. The ephemeral CLI asks for `approve` on stdin. In an application, feed a trusted human decision back through the typed command; don't give these operations to the model.
 
 - A provider attempt is recorded before dispatch. Explicit resume can repeat an interrupted model request and may incur another charge. Default limits: 3 attempts per request, 16 model rounds and 32 calls per turn (including nested calls). The native adapter automatically retries throttling and service unavailability, not timeouts.
 - Before a tool effect, Tinker saves the call and any suspended VM. A completed result and plugin state are saved together. A crash in between yields `NeedsResolution`, **not** an automatic retry. Inspect the external system using the operation key. Supply the observed result with `resolve KEY 'result'` or the observed failure with `reject KEY 'reason'`, after `persistent SESSION`. This is not an exactly-once guarantee for external systems.

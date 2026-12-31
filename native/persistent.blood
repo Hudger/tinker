@@ -66,6 +66,17 @@ pub fn Persistent.load(p: Persistent) -> tinker.Agent needs { std.sys.Fs } fails
     agent
 }
 
+pub fn Persistent.control(p: Persistent, command: tinker.Command) -> tinker.Agent
+    needs { std.sys.Fs } fails { tinker.Error } {
+    let path = p.path()?
+    let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => fail .Storage }
+    let .Some(guard) = move lock else { fail .Busy }
+    defer guard.release()
+    let agent = p.load()?
+    provide { Disk(path), tinker.Empty } { agent.control(command)? }
+    agent
+}
+
 pub fn Persistent.run(p: Persistent, definition: tinker.Definition, command: tinker.Command) -> tinker.Agent
     needs { std.sys.Fs, tinker.Provider, tinker.Extensions } fails { tinker.Error } {
     let path = p.path()?
