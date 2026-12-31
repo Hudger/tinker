@@ -2,7 +2,7 @@
 
 ## Add a dependency
 
-The workspace has two library packages. `core/` is `tinker` with no ambient capabilities. `native/` is `tinker.native` for the local checkpoint store, curl, plugins and the Node/Psychoscript binding. The CLI and example are separate applications. To vendor as a Git submodule under `deps/tinker`, include `deps/tinker/core` and optionally `deps/tinker/native` in your `workspace.blood` members. Pin the checkout. A native app's `package.blood` then includes:
+`core/` is `tinker` with no ambient capabilities. `native/` is `tinker.native` for the local checkpoint store, curl, plugins and the Node/Psychoscript binding. `plugin/` is the standalone `tinker.plugin` SDK and wire protocol. The CLI and examples are separate applications. To vendor as a Git submodule under `deps/tinker`, include `deps/tinker/core` in your `workspace.blood` members. For a native host also include `deps/tinker/native` and `deps/tinker/plugin`. Pin the checkout. A native app's `package.blood` then includes:
 
 ```blood
 deps: [
@@ -46,6 +46,8 @@ Call `agent.answer()` only at `.Done`. At `.Approval`, `agent.pending()` returns
 The private file backend serializes a whole run and returns `Busy` rather than waiting for a second writer. Callers can supply another `tinker.Journal` and call `agent.drive(command)` instead. Use an exclusive session lease and revision-checked writes. A save must durably commit before returning. On a failed save discard the local instance and reload. Each snapshot includes the full transcript and current state; the file backend caps it at 64 MiB. Start a fresh session for long conversations before hitting context or storage limits.
 
 ## Compose extensions
+
+Use [installable plugins](plugins.md) for separately distributed executables with manifests and events. Use an in-process layer for app-owned behavior, for example when a host needs to inject scoped credentials or wrap the provider directly. You can mix the two.
 
 [The working example](../examples/main.blood) pairs a `Plugin` with an `Extensions` layer. The serializable plugin declares its name, version, instructions, tool schemas, and initial private state. Change the version when tool behavior or state format changes. Duplicate tool and plugin names are rejected. Instructions are appended in registration order.
 

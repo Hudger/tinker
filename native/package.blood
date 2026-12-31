@@ -2,5 +2,5 @@ Package {
     name: "tinker.native"
     caps: [.Fs, .Process, .Clock]
     test_caps: [.Env]
-    deps: [Dep { name: "tinker" }]
+    deps: [Dep { name: "tinker" }, Dep { name: "tinker.plugin" }]
 }

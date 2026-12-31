@@ -1,0 +1,268 @@
+namespace tinker.native
+
+priv const PLUGIN_TIMEOUT: u64 = 10000000000
+
+priv linear struct Live {
+    child: std.sys.IoChild,
+    name: str,
+    owner: str,
+    session: str,
+    sequence: u64 = 0,
+    loaded: bool = false,
+    broken: bool = false,
+    notices: Vec<tinker.plugin.Notice> = [],
+}
+
+priv fn plugin_frame(mut child: std.sys.IoChild, input: str, budget: u64) -> tinker.plugin.Response
+    needs { std.sys.Clock } fails { std.sys.IoError, tinker.Error } {
+    let started = std.perf.now_ns()
+    let bytes = std.bytes.of_str(input)
+    let sent = 0u64
+    while sent < bytes.len() {
+        if std.perf.now_ns() - started >= budget { fail tinker.Error.Timeout }
+        let count = child.write_some(bytes[sent..]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(1)); continue },
+            _ => ?,
+        }
+        if count == 0 { fail tinker.Error.Transport }
+        sent += count
+    }
+    let out = std.bytes.Bytes.new()
+    loop {
+        let elapsed = std.perf.now_ns() - started
+        if elapsed >= budget { fail tinker.Error.Timeout }
+        if child.read_stdout_within(mut out, budget - elapsed)? == 0 { fail tinker.Error.Transport }
+        if out.len() > tinker.plugin.MAX_RESPONSE_BYTES + 1 { fail tinker.Error.Limit }
+        if out.byte(out.len()-1) == '\n' { break }
+    }
+    let text = out.to_str() catch { std.Malformed => fail tinker.Error.InvalidReply }
+    std.json.decode<tinker.plugin.Response>(text) catch { std.json.Bad => fail tinker.Error.InvalidReply }
+}
+
+priv fn send(mut worker: Live, move request: tinker.plugin.Request) -> tinker.plugin.Response
+    needs { std.sys.Clock } fails { tinker.Error } {
+    if worker.broken { fail .Transport }
+    worker.sequence += 1
+    request.id = worker.sequence
+    request.plugin = worker.name.clone()
+    request.owner = worker.owner.clone()
+    request.session = worker.session.clone()
+    let input = std.json.encode(request)
+    if input.len() > tinker.plugin.MAX_REQUEST_BYTES { fail .InvalidInput }
+    input.push("\n")
+    let budget = if request.kind == "disable" { 1000000000u64 } else { PLUGIN_TIMEOUT }
+    worker.broken = true
+    let reply = plugin_frame(mut worker.child, input, budget) catch {
+        std.sys.IoError { kind, path } => fail io_error(std.sys.IoError { kind, path }),
+        _ => ?,
+    }
+    let veto = request.kind == "event" && (request.name == "before_tool" || request.name == "before_model")
+    if reply.id != request.id || (reply.cancel && (!veto || reply.failed)) ||
+        ((reply.state.is_some() || !reply.notices.is_empty()) && request.kind != "tool") { fail .InvalidReply }
+    worker.broken = false
+    if reply.failed && request.kind != "tool" && request.kind != "command" { fail .Rejected }
+    reply
+}
+
+priv fn lifecycle(mut worker: Live, kind: str) needs { std.sys.Clock } fails { tinker.Error } {
+    let _ = send(mut worker, tinker.plugin.Request { kind: kind.clone(), id: 0, plugin: "" })?
+}
+
+priv fn disable(move workers: Vec<Live>) needs { std.sys.Clock, std.sys.Process } fails { tinker.Error } {
+    let failure: Option<tinker.Error> = .None
+    workers.reverse()
+    for worker in move workers {
+        if worker.loaded && !worker.broken {
+            if (try lifecycle(mut worker, "disable")) is .Err(error) {
+                failure = .Some(error)
+            } else {
+                worker.child.close_stdin()
+                let exit = worker.child.wait_within(250000000) catch { std.sys.IoError { .. } => .None }
+                if exit != .Some(.Code { code: 0 }) { failure = .Some(.Transport) }
+            }
+        }
+        let Live { child, .. } = move worker
+        child.abort()
+    }
+    if failure is .Some(error) { fail error }
+}
+
+priv fn activate(mut workers: Vec<Live>, r: PluginRegistry, owner: str, session: str)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { tinker.Error } {
+    for m in r.modules {
+        let path = std.path.join(m.directory, "plugin")
+        let current = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => fail .Conflict }
+        if current != m.binary { fail .Conflict }
+        let cmd = std.sys.command(path)
+        cmd.env = .Some([])
+        cmd.cwd = m.directory.clone()
+        let options = std.sys.SpawnOptions.piped()
+        options.stderr = .Null
+        let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail .Transport }
+        let index = workers.len()
+        workers.push_linear(Live {
+            child: move child, name: m.manifest.name.clone(), owner: owner.clone(), session: session.clone(),
+        })
+        lifecycle(mut workers[index], "load")?
+        workers[index].loaded = true
+    }
+    for index in 0..workers.len() { lifecycle(mut workers[index], "enable")? }
+}
+
+priv fn stop_modules(move slot: Mutex<Vec<Live>>) needs { std.sys.Process } {
+    Vec.drain_with(slot.into_inner()) { move worker =>
+        let Live { child, .. } = move worker
+        child.abort()
+    }
+}
+
+priv fn handle_tool(mut workers: Vec<Live>, index: u64, job: tinker.Invocation) -> tinker.ToolResult
+    needs { std.sys.Clock } fails { tinker.Error } {
+    if index >= workers.len() || workers[index].owner != job.owner || workers[index].session != job.session {
+        fail .Unauthorized
+    }
+    let response = send(mut workers[index], tinker.plugin.Request {
+        kind: "tool", id: 0, plugin: "", name: job.call.name.clone(), turn: job.turn.clone(),
+        arguments: job.call.arguments.clone(), state: job.state.clone(), key: job.key.clone(),
+    }) catch {
+        tinker.Error.InvalidInput => return tinker.ToolResult { text: "Plugin request exceeds 1 MiB.", failed: true },
+        _ => ?,
+    }
+    workers[index].notices = response.notices
+    tinker.ToolResult { text: response.text, failed: response.failed, state: response.state }
+}
+
+@derive(std.Json)
+priv struct ToolEvent { name: str }
+
+priv fn event_request(a: tinker.Agent, e: tinker.Event) -> tinker.plugin.Request fails { tinker.Error } {
+    let request = tinker.plugin.Request {
+        kind: "event", id: 0, plugin: "", turn: a.turn(), revision: a.revision, phase: "${a.phase}",
+    }
+    request.name = match e {
+        .TurnStart => "turn_start",
+        .BeforeModel => "before_model",
+        .AfterModel => "after_model",
+        .BeforeTool | .Approval => {
+            let job = a.pending()?
+            request.key = job.key
+            request.arguments = std.json.encode(ToolEvent { name: job.call.name })
+            if e is .BeforeTool { "before_tool" } else { "approval" }
+        },
+        .AfterTool { name, key, failed } => {
+            request.key = key.clone()
+            request.failed = failed
+            request.arguments = std.json.encode(ToolEvent { name: name.clone() })
+            "after_tool"
+        },
+        .TurnEnd => "turn_end",
+    }
+    request
+}
+
+priv fn broadcast(mut workers: Vec<Live>, r: PluginRegistry, request: tinker.plugin.Request) -> Option<str>
+    needs { std.sys.Clock } fails { tinker.Error } {
+    // Stable within each priority: the dependency order is the tiebreaker.
+    let order: Vec<u64> = []
+    for i in 0..r.modules.len() {
+        for l in r.modules[i].manifest.listeners {
+            if l.event == request.name { order.push(l.priority * workers.len() + i) }
+        }
+    }
+    order.sort()
+    for rank in order {
+        let index = rank % workers.len()
+        let reply = send(mut workers[index], request.clone())?
+        if reply.cancel { return .Some(if reply.text.is_empty() { "Cancelled by ${workers[index].name}." } else { reply.text }) }
+    }
+    .None
+}
+
+priv fn dispatch(mut workers: Vec<Live>, r: PluginRegistry, a: tinker.Agent, e: tinker.Event) -> Option<str>
+    needs { std.sys.Clock } fails { tinker.Error } {
+    if r.modules.is_empty() { return .None }
+    if workers.len() != r.modules.len() { fail .InvalidConfig }
+    let request = event_request(a, e)?
+    let result = broadcast(mut workers, r, request)?
+    // Only a tool can enqueue notices. Deliver after its receipt is committed,
+    // never from an event callback or by replaying a previous checkpoint.
+    if e is .AfterTool { .. } {
+        for i in 0..workers.len() {
+            let notices = std.mem.replace(mut workers[i].notices, [])
+            if notices.len() > 16 { fail .Limit }
+            for notice in notices {
+                if request.failed || !r.modules[i].manifest.publishes.contains(notice.name) ||
+                    notice.arguments.len() > 65536 { fail .InvalidReply }
+                let value = std.json.Value.parse(notice.arguments) catch { std.json.Bad => fail .InvalidReply }
+                if !value.is_object() { fail .InvalidReply }
+                request.name = "${workers[i].name}:${notice.name}"
+                request.arguments = notice.arguments.clone()
+                let _ = broadcast(mut workers, r, request)?
+            }
+        }
+    }
+    result
+}
+
+/// Scope one layer instance to one active driver. Processes live only during drive().
+pub layer Modules(r: PluginRegistry): tinker.Extensions needs { tinker.Extensions, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let slot: Mutex<Vec<Live>> = Mutex.new(Vec.new_linear<Live>())
+    defer stop_modules(move slot)
+
+    fn begin_run(a: tinker.Agent) fails { tinker.Error } {
+        for m in r.modules {
+            if !a.definition.plugins.contains(m.definition) { fail .InvalidConfig }
+        }
+        slot.with { mut workers =>
+            if !workers.is_empty() { fail .Busy }
+            let started = try {
+                activate(mut workers, r, a.owner, a.session)?
+                tinker.Extensions.begin_run(a)?
+            }
+            if started is .Err(error) {
+                disable(std.mem.replace(mut workers, Vec.new_linear<Live>()))?
+                fail error
+            }
+        }
+    }
+    fn end_run() fails { tinker.Error } {
+        defer tinker.Extensions.end_run()?
+        slot.with { mut workers => disable(std.mem.replace(mut workers, Vec.new_linear<Live>()))? }
+    }
+    fn invoke(job: tinker.Invocation) -> tinker.ToolResult fails { tinker.Error } {
+        for index in 0..r.modules.len() {
+            if job.plugin == r.modules[index].manifest.name {
+                return slot.with { mut workers => handle_tool(mut workers, index, job)? }
+            }
+        }
+        tinker.Extensions.invoke(job)?
+    }
+    fn event(a: tinker.Agent, e: tinker.Event) -> Option<str> fails { tinker.Error } {
+        let decision = tinker.Extensions.event(a, e)?
+        if decision.is_some() { return decision }
+        slot.with { mut workers => dispatch(mut workers, r, a, e)? }
+    }
+    ..
+}
+
+/// Explicit, operator-only command. No model, tool dispatch or access to session state.
+pub fn PluginRegistry.command(r: PluginRegistry, owner: str, qualified: str, arguments: str) -> tinker.ToolResult
+    needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { tinker.Error } {
+    if !tinker.valid_id(owner) || arguments.len() > 262144 { fail .InvalidInput }
+    let args = std.json.Value.parse(arguments) catch { std.json.Bad => fail .InvalidInput }
+    if !args.is_object() { fail .InvalidInput }
+    for index in 0..r.modules.len() {
+        let m = r.modules[index].manifest
+        for command in m.commands {
+            if qualified != "${m.name}:${command.name}" { continue }
+            let workers = Vec.new_linear<Live>()
+            defer disable(move workers)?
+            activate(mut workers, r, owner, "")?
+            let response = send(mut workers[index], tinker.plugin.Request {
+                kind: "command", id: 0, plugin: "", name: command.name.clone(), arguments: arguments.clone(),
+            })?
+            return tinker.ToolResult { text: response.text, failed: response.failed }
+        }
+    }
+    fail .Unauthorized
+}

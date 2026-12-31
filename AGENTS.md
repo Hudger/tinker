@@ -21,6 +21,10 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
   the pinned build and plan for existing checkpoints before changing it.
 - Use Hudger App's scoped agent grants. Keep endpoint keys, headers, and
   grants out of prompts, snapshots, test fixtures, and process arguments.
+- `plugin/` owns the [native plugin SDK and protocol](docs/plugins.md).
+  The host in `native/` owns enablement, ordering, approval and event delivery.
+  Load trusted installations only, never code from a model's workspace.
+  Deliver notifications after committing results, not as durable effects.
 
 ## From this root
 
@@ -29,5 +33,6 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
 - Run `blood check`, `blood lint`, `blood test --engine native`, and
   `npm test --prefix sandbox`. Rebuild with
   `mkdir -p target && blood build tinker_cli.main --dev -o target/tinker`
-  before `node --test tests/cli.test.mjs`; the latter exercises the binary
-  on disk, not the current source. See the [README](README.md) for demos.
+  and `blood build lawn.main --dev -o target/lawn` before
+  `node --test tests/*.test.mjs`; the tests use both binaries on disk.
+  See the [README](README.md) for demos.

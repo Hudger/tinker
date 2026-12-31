@@ -9,6 +9,8 @@ An embeddable agent harness for Blood. Use the same tools, permissions, and mode
 
 Both runners support **Full Code Mode**. The model sees one `execute` tool. Inside it, [Psychoscript](https://github.com/anomalyco/psychoscript) runs JavaScript with `search()` and `tools`. Blood decides which calls exist, who can act, and when to pause. Direct mode exposes the individual tool schemas instead.
 
+**[Installable plugins](docs/plugins.md)** add tools, operator commands and event listeners to either runner without recompiling Tinker. Build with the Blood SDK or implement its JSON lines protocol. In-process Blood layers are also available for apps that want a single binary.
+
 ## Start here
 
 Use Blood 0.0.26, Clang 16+, and curl. Full Code Mode also needs Node 24+ and the locked Psychoscript dependencies. Run from this repository:
@@ -26,6 +28,23 @@ target/demo sandbox/run.mjs
 Both demos print `1200 sq ft` offline. The first calls a Blood plugin directly. The second runs a JavaScript loop, suspends at each `area` call, and adds the results. See [the complete application](examples/main.blood).
 
 For a compact release binary, use `blood build tinker_cli.main --opt z --lto full -o target/tinker`. Ship Full Code Mode with the matching `sandbox/` directory and its locked dependencies.
+
+### Install your first plugin
+
+Each plugin has a manifest and an executable. Use a private directory and enable only trusted programs: unlike model-written JavaScript, native plugins run with your OS permissions.
+
+```sh
+export TINKER_PLUGINS="$(mktemp -d)"
+mkdir "$TINKER_PLUGINS/lawn"
+blood build lawn.main --dev -o target/lawn
+cp target/lawn "$TINKER_PLUGINS/lawn/plugin"
+cp examples/lawn/plugin.json "$TINKER_PLUGINS/lawn/"
+target/tinker plugins
+export TINKER_ENABLE=lawn
+target/tinker command lawn:area '{"width":30,"length":40}'
+```
+
+The command prints `1200` offline. With a model configured, `lawn_area` is now available in direct and Full Code Mode. Tool calls require approval unless both the plugin and host opt in to automatic execution. See [the SDK guide](docs/plugins.md) for dependency ordering, listener priorities, vetoes, private state, and publishing `lawn:measured` to another plugin.
 
 ### Talk to a model
 
@@ -107,7 +126,8 @@ blood check
 blood lint
 blood test --engine native
 npm test --prefix sandbox
-node --test tests/cli.test.mjs
+blood build lawn.main --dev -o target/lawn
+node --test tests/*.test.mjs
 ```
 
 The CLI tests use a local protocol fixture, real curl, the compiled Blood binary, the actual interpreter, and fresh storage. No production grant or model key is required.

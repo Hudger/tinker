@@ -1,0 +1,46 @@
+namespace lawn
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Rectangle { width: u64, length: u64 }
+
+priv struct Measured { text: str, ok: bool }
+
+priv fn measure(arguments: str) -> Measured {
+    let rect = std.json.decode<Rectangle>(arguments) catch {
+        std.json.Bad { .. } => return Measured { text: "Expected width and length.", ok: false },
+    }
+    if rect.width > 100000 || rect.length > 100000 {
+        return Measured { text: "Dimensions out of range.", ok: false }
+    }
+    let area = rect.width * rect.length
+    Measured { text: "$area", ok: true }
+}
+
+priv layer Handler: tinker.plugin.Plugin {
+    fn tool(request: tinker.plugin.Request) -> tinker.plugin.ToolReply {
+        if request.name != "lawn_area" {
+            return tinker.plugin.ToolReply { text: "Unknown tool: ${request.name}", failed: true }
+        }
+        let measured = measure(request.arguments)
+        if !measured.ok {
+            return tinker.plugin.ToolReply { text: measured.text, failed: true }
+        }
+        let state = measured.text.clone()
+        let notice = tinker.plugin.Notice { name: "measured", arguments: "{\"area\":$state}" }
+        tinker.plugin.ToolReply { text: measured.text, state: .Some(state), notices: [notice] }
+    }
+    fn command(request: tinker.plugin.Request) -> tinker.plugin.Reply {
+        if request.name != "area" {
+            return tinker.plugin.Reply { text: "Unknown command: ${request.name}", failed: true }
+        }
+        let measured = measure(request.arguments)
+        tinker.plugin.Reply { text: measured.text, failed: !measured.ok }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Handler } {
+        tinker.plugin.serve("lawn")
+    }
+}
