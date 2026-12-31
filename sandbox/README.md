@@ -1,8 +1,6 @@
 <!-- readme:header:start -->
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/Hudger/tinker/raw/HEAD/docs/readme/tinker-sandbox-dark.webp">
-  <img src="https://github.com/Hudger/tinker/raw/HEAD/docs/readme/tinker-sandbox-light.webp" alt="Sandbox: A thin Node bridge to Psychoscript." width="1280">
-</picture>
+![Sandbox: A thin Node bridge to Psychoscript.](../docs/readme/tinker-sandbox-light.webp#gh-light-mode-only)
+![Sandbox: A thin Node bridge to Psychoscript.](../docs/readme/tinker-sandbox-dark.webp#gh-dark-mode-only)
 <!-- readme:header:end -->
 
 # Tinker sandbox bridge
