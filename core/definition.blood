@@ -59,6 +59,17 @@ pub fn Definition.validate(d: Definition) fails { Error } {
     }
 }
 
+priv fn catalog_hint(d: Definition) -> str {
+    let names = ""
+    for plugin in d.plugins {
+        for tool in plugin.tools {
+            if names.len() + 1 + tool.name.len() > 240 { return "$names ..." }
+            names.push(" ${tool.name}")
+        }
+    }
+    names
+}
+
 pub fn Definition.system_prompt(d: Definition) -> str {
     let parts: Vec<str> = []
     if !d.system.is_empty() { parts.push(d.system.clone()) }
@@ -66,7 +77,9 @@ pub fn Definition.system_prompt(d: Definition) -> str {
         if !p.instructions.is_empty() { parts.push(p.instructions.clone()) }
     }
     if d.mode == .Full {
-        parts.push("Use execute for tools. Write an async JavaScript function body, not a function declaration. Use return search() to discover tools and their schemas; await tools.name({...}) to call one. Return your answer explicitly. No ambient host access. Bun.file, Bun.write, Bun.Glob and fetch require matching tools.")
+        parts.push("Use execute for tools. Return explicitly from an async JavaScript body. search('query') lists matching schemas. For pages, use const page = search({query:'file', limit:8}); if page.next is not null, search(page.next). Call await tools.name({...}). Bun.file, Bun.write, Bun.Glob and fetch require matching tools.")
+        let names = catalog_hint(d)
+        if !names.is_empty() { parts.push("Available:$names") }
     }
     std.text.join(parts, "\n\n")
 }
@@ -75,7 +88,7 @@ pub fn Definition.tools(d: Definition) -> Vec<Tool> {
     if d.mode == .Full {
         return [Tool {
             name: "execute", approval: false,
-            description: "Run isolated JavaScript. Example: return search() or return await tools.lookup({id:1})",
+            description: "Run isolated JavaScript. Example: return search({limit:8}) for {items,remaining,next}.",
             schema: r#"{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}"#,
         }]
     }

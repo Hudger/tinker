@@ -5,11 +5,21 @@ pub service Provider {
     fn retry(_attempt: u64, _error: Error) -> bool { false }
 }
 
+/// Before hooks can veto dispatch. All other notifications follow a commit.
+pub enum Event {
+    TurnStart, BeforeModel, AfterModel, BeforeTool, AfterTool { name: str, key: str, failed: bool },
+    Approval, TurnEnd,
+}
+
 pub service Extensions {
+    fn begin_run(_agent: Agent) fails { Error } {}
     fn invoke(_job: Invocation) -> ToolResult from {} fails { Error } { fail .InvalidConfig }
     fn evaluate(_program: Script) -> Evaluation from {} fails { Error } { fail .InvalidConfig }
     fn observe(_agent: Agent) {}
     fn cancelled(_agent: Agent) -> bool { false }
+    fn event(_agent: Agent, _event: Event) -> Option<str> from {} fails { Error } { .None }
+    /// Paired with each successful begin_run, including when execution fails.
+    fn end_run() fails { Error } {}
 }
 
 pub layer Empty: Extensions {}
@@ -27,6 +37,10 @@ priv fn commit(mut a: Agent) needs { Journal, Extensions } fails { Error } {
     a.revision += 1
     Journal.save(a)?
     Extensions.observe(a)
+}
+
+priv fn notify(a: Agent, event: Event) needs { Extensions } fails { Error } {
+    if Extensions.event(a, event)?.is_some() { fail .InvalidReply }
 }
 
 priv fn cancel(mut a: Agent) fails { Error } {
@@ -84,18 +98,35 @@ priv fn accept_reply(mut a: Agent, reply: Reply) fails { Error } {
 /// Run until completion, cancellation, approval, or failure. After a journal
 /// error discard this instance and reload the authoritative checkpoint.
 pub fn Agent.drive(mut a: Agent, command: Command) needs { Provider, Extensions, Journal } fails { Error } {
-    if apply_command(mut a, command)? { commit(mut a)? }
+    let changed = apply_command(mut a, command)?
+    if !changed && a.phase is .Done | .Cancelled | .Approval | .Ready { return }
+    if a.phase == .Executing { fail .NeedsResolution }
+    Extensions.begin_run(a)?
+    defer Extensions.end_run()?
+    if changed {
+        commit(mut a)?
+        if command is .Prompt { .. } { notify(a, .TurnStart)? }
+        if a.phase == .Approval { notify(a, .Approval)? }
+        if a.phase == .Cancelled { notify(a, .TurnEnd)? }
+    }
     loop {
         if a.phase is .Done | .Cancelled | .Approval | .Ready { return }
         if a.phase == .Executing { fail .NeedsResolution }
         if Extensions.cancelled(a) {
             cancel(mut a)?
             commit(mut a)?
+            notify(a, .TurnEnd)?
             return
         }
         match a.phase {
             .Model | .Requesting => {
                 if a.attempts >= a.definition.max_attempts || a.rounds >= a.definition.max_rounds { fail .Limit }
+                if Extensions.event(a, .BeforeModel)?.is_some() {
+                    cancel(mut a)?
+                    commit(mut a)?
+                    notify(a, .TurnEnd)?
+                    return
+                }
                 a.attempts += 1
                 a.phase = .Requesting
                 commit(mut a)?
@@ -108,6 +139,8 @@ pub fn Agent.drive(mut a: Agent, command: Command) needs { Provider, Extensions,
                     },
                 }
                 accept_reply(mut a, reply)?
+                commit(mut a)?
+                notify(a, .AfterModel)?
             },
             .Script => {
                 let outcome = try { Extensions.evaluate(a.program()?)? } catch {
@@ -115,17 +148,26 @@ pub fn Agent.drive(mut a: Agent, command: Command) needs { Provider, Extensions,
                     _ => ?,
                 }
                 evaluation(mut a, outcome)?
+                commit(mut a)?
             },
             .Tool => {
                 let job = a.pending()?
-                a.phase = .Executing
-                commit(mut a)?
-                let result = Extensions.invoke(job) catch { _ => fail .NeedsResolution }
+                let result = if Extensions.event(a, .BeforeTool)? is .Some(reason) {
+                    ToolResult { text: reason, failed: true }
+                } else {
+                    a.phase = .Executing
+                    commit(mut a)?
+                    Extensions.invoke(job) catch { _ => fail .NeedsResolution }
+                }
+                let failed = result.failed
                 add_result(mut a, result)?
+                commit(mut a)?
+                notify(a, .AfterTool { name: job.call.name, key: job.key, failed })?
             },
             _ => fail .Corrupt,
         }
-        commit(mut a)?
+        if a.phase == .Approval { notify(a, .Approval)? }
+        if a.phase == .Done { notify(a, .TurnEnd)? }
     }
 }
 

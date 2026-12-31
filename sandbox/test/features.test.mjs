@@ -183,6 +183,22 @@ test("search returns tool metadata, filters case-insensitively, and is fresh per
   assert.match(parsed.bad, /requires a string query/)
 })
 
+test("paged discovery only returns the requested matching schemas; next is reusable", async () => {
+  const tools = Array.from({length: 60}, (_, i) => tool(i % 2 ? "odd_" + i : "even_" + i))
+  const out = await runSandbox(base({ tools, code: `
+    const first = search({query: "EVEN", limit: 25})
+    const next = search(first.next)
+    const invalid = []
+    for (const page of [{limit: 0}, {limit: 26}, {offset: -1}, {offset: 1.5}]) {
+      try { search(page) } catch { invalid.push(true) }
+    }
+    return [first.items.length, first.remaining, next.items.map(t => t.name),
+      next.remaining, next.next, search({}).items.length, invalid.length]
+  ` }))
+  assert.equal(out.kind, "done")
+  assert.deepEqual(JSON.parse(out.text), [25, 5, ["even_50","even_52","even_54","even_56","even_58"], 0, null, 8, 4])
+})
+
 test("crypto is unavailable while standard Date and Math built-ins remain", async () => {
   const out = await runSandbox(base({
     code: `

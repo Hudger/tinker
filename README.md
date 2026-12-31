@@ -29,6 +29,8 @@ target/demo sandbox/run.mjs
 
 Both demos print `1200 sq ft` offline. The first calls a Blood plugin directly. The second runs a JavaScript loop, suspends at each `area` call, and adds the results. See [the complete application](examples/main.blood).
 
+For a compact release binary, use `blood build tinker_cli.main --opt z --lto full -o target/tinker`. Ship Full Code Mode with the matching `sandbox/` directory and its locked dependencies.
+
 ### Talk to a model
 
 Set the **complete** URL, including the route and any API version. The following assumes an existing local server with the named model installed:
@@ -69,6 +71,10 @@ return sizes.reduce((sum, size) => sum + size, 0)
 ```
 
 Run `return search()` to inspect names, descriptions, schemas, and approval flags. A call takes one JSON object. JSON results become values; other text stays text. Failed calls throw catchable errors. The interpreter has no ambient shell, app credentials, or host filesystem. The optional `Bun` and `fetch` helpers use the same approved tool path. `Promise.all` is supported; the host dispatches effects serially.
+
+The model gets a short list of available names, not the full schemas. For a large catalog, `const page = search({query: "file", limit: 8})` returns `{items, remaining, next}`. Use `search(page.next)` while `next` is non-null. Both forms search the entire authorized catalog, including names omitted from the preview.
+
+Automatic calls in one script can reuse one Node process. Each step still restores a fresh VM from Blood's snapshot. Tinker releases the worker at approval, completion, or run exit. A lost worker doesn't erase a persistent session: use `resume` to continue from the last committed receipt.
 
 | Opt-in grant | Tools and limits |
 | --- | --- |

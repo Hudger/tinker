@@ -1,31 +1,108 @@
 namespace tinker.native
 
-/// A confined Psychoscript VM per program. No API keys, owner data, or hidden
-/// transcript in the child; just the program, its catalog and prior receipts.
+priv const PROCESS_TIMEOUT_NS: u64 = 10000000000
+priv const FRAME_BYTES: u64 = 8388608
+
+// Only reuse the interpreter process for the exact next snapshot. Each frame
+// still restores a fresh VM from Blood's authoritative checkpoint and receipts.
+priv linear struct Worker {
+    child: std.sys.IoChild,
+    started: u64,
+    snapshot: str,
+}
+
+priv fn stop(move worker: Worker) needs { std.sys.Process } {
+    let Worker { child, started: _, snapshot: _ } = move worker
+    child.abort()
+}
+
+priv fn close_worker(move slot: Option<Worker>) needs { std.sys.Process } {
+    if move slot is .Some(worker) { stop(move worker) }
+}
+
+priv fn shutdown(move slot: Mutex<Option<Worker>>) needs { std.sys.Process } {
+    close_worker(slot.into_inner())
+}
+
+priv fn acquire(move previous: Option<Worker>, engine: str, snapshot: str) -> Worker
+    needs { std.sys.Process } fails { tinker.Error } {
+    let now = std.perf.now_ns()
+    if move previous is .Some(worker) {
+        // The process deadline includes tool I/O. Leave at least half for the next frame.
+        if !snapshot.is_empty() && worker.snapshot == snapshot && now - worker.started < PROCESS_TIMEOUT_NS / 2 {
+            return worker
+        }
+        stop(move worker)
+    }
+    if !engine.starts_with("/") { fail .InvalidConfig }
+    let cmd = std.sys.command("node")
+    cmd.args = ["--max-old-space-size=192", "--", engine.clone(), "--frames"]
+    cmd.timeout_ns = PROCESS_TIMEOUT_NS
+    cmd.env = .Some([])
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail .Transport }
+    Worker { child: move child, started: now, snapshot: "" }
+}
+
+priv fn exchange(mut child: std.sys.IoChild, input: str) -> tinker.Evaluation
+    fails { std.sys.IoError, tinker.Error } {
+    child.write_all(std.bytes.of_str(input))?
+    let output = std.bytes.Bytes.new()
+    loop {
+        if child.read_stdout_some(mut output)? == 0 { fail tinker.Error.Transport }
+        if output.len() > FRAME_BYTES + 1 { fail tinker.Error.Limit }
+        if output.byte(output.len() - 1) == '\n' { break }
+    }
+    let text = output.to_str() catch { std.Malformed => fail tinker.Error.InvalidReply }
+    std.json.decode<tinker.Evaluation>(text) catch { std.json.Bad => fail tinker.Error.InvalidReply }
+}
+
+priv fn step(mut slot: Option<Worker>, engine: str, program: tinker.Script) -> tinker.Evaluation
+    needs { std.sys.Process } fails { tinker.Error } {
+    let input = std.json.encode(program)
+    if input.len() > FRAME_BYTES {
+        close_worker(std.mem.replace(mut slot, .None))
+        fail .Limit
+    }
+    input.push("\n")
+    let worker = acquire(std.mem.replace(mut slot, .None), engine, program.snapshot)?
+    let result = try { exchange(mut worker.child, input)? } catch {
+        std.sys.IoError { .. } => { stop(move worker); fail .Transport },
+        e => { stop(move worker); fail e },
+    }
+    if result.kind == "call" && !result.snapshot.is_empty() {
+        for tool in program.tools {
+            if tool.name == result.name && !tool.approval {
+                worker.snapshot = result.snapshot.clone()
+                let old = std.mem.replace(mut slot, .Some(move worker))
+                close_worker(move old)
+                return result
+            }
+        }
+    }
+    stop(move worker)
+    result
+}
+
+/// Evaluate one step without retaining an interpreter between invocations.
 pub fn evaluate(engine: str, program: tinker.Script) -> tinker.Evaluation
     needs { std.sys.Process } fails { tinker.Error } {
-    if !engine.starts_with("/") { fail .InvalidConfig }
-    let input = std.json.encode(program)
-    if input.len() > 8388608 { fail .Limit }
-    let cmd = std.sys.command("node")
-    cmd.args = ["--max-old-space-size=192", "--", engine.clone()]
-    cmd.timeout_ns = 10000000000
-    cmd.env = .Some([])
-    cmd.stderr = .Null
-    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => fail .Transport }
-    let sent = try child.write_all(std.bytes.of_str(input))
-    if sent.is_err() {
-        child.abort()
-        fail .Transport
-    }
-    let output = child.close() catch { std.sys.IoError { .. } => fail .Transport }
-    if !(output.status is .Code { code } && code == 0) { fail .Transport }
-    std.json.decode<tinker.Evaluation>(output.stdout) catch { std.json.Bad => fail .InvalidReply }
+    let slot: Option<Worker> = .None
+    defer close_worker(move slot)
+    step(mut slot, engine, program)?
 }
 
 pub layer CodeMode(engine: str): tinker.Extensions needs { tinker.Extensions, std.sys.Process } {
+    let slot: Mutex<Option<Worker>> = Mutex.new(.None)
+    defer shutdown(move slot)
+
     fn evaluate(program: tinker.Script) -> tinker.Evaluation fails { tinker.Error } {
-        evaluate(engine, program)?
+        slot.with { mut current => step(mut current, engine, program)? }
+    }
+    fn end_run() fails { tinker.Error } {
+        slot.with { mut current => close_worker(std.mem.replace(mut current, .None)) }
+        tinker.Extensions.end_run()?
     }
     ..
 }

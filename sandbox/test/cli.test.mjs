@@ -32,6 +32,29 @@ test("CLI emits one JSON stdout line with empty env and ignores console logs", (
   assert.deepEqual(out, { kind: "done", text: "ok" })
 })
 
+test("framed replies stay aligned across large, invalid and independent requests", () => {
+  const request = code => JSON.stringify({code, tools: TOOLS, receipts: []})
+  const input = [
+    request("const n = 42; return n"),
+    " ".repeat(LIMITS.maxInputBytes + 1),
+    "not json",
+    request("return typeof n"),
+    request("return 'x'.repeat(131072)"),
+  ].join("\n") + "\npartial"
+  const child = spawnSync(process.execPath, [...NODE_ARGS, "--frames"], {
+    input, encoding: "utf8", env: {}, timeout: 10000,
+  })
+  assert.equal(child.status, 0)
+  const replies = child.stdout.trim().split("\n").map(line => JSON.parse(line))
+  assert.equal(replies.length, 6)
+  assert.deepEqual(replies[0], {kind: "done", text: "42"})
+  assert.match(replies[1].text, /exceeds/)
+  assert.match(replies[2].text, /not valid JSON/)
+  assert.deepEqual(replies[3], {kind: "done", text: "undefined"})
+  assert.equal(replies[4].text, "x".repeat(131072))
+  assert.match(replies[5].text, /incomplete frame/)
+})
+
 test("CLI supports call and snapshot resume across processes", () => {
   const tools = TOOLS
   const code = `

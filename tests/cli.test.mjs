@@ -1,45 +1,11 @@
 import { test } from 'node:test'
-import { execFile, spawn } from 'node:child_process'
-import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, readFile, writeFile, symlink, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
-import { promisify } from 'node:util'
-
-const run = promisify(execFile)
-const execute = (code) => ({
-  choices: [{finish_reason: 'tool_calls', message: {content: null, tool_calls: [
-    {type: 'function', id: 'call_1', function: {name: 'execute', arguments: JSON.stringify({code})}}
-  ]}}]
-})
-const answer = (content) => ({choices: [{finish_reason: 'stop', message: {content}}]})
-
-async function fixture(t, handle) {
-  const home = await mkdtemp(join(tmpdir(), 'tinker-store-'))
-  const dir = await mkdtemp(join(tmpdir(), 'tinker-work-'))
-  const server = createServer(async (req, res) => {
-    let body = ''
-    for await (const chunk of req) body += chunk
-    const obj = await handle(req, body && JSON.parse(body), res)
-    if (obj !== undefined) {
-      res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify(obj))
-    }
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => server.close())
-  const origin = `http://127.0.0.1:${server.address().port}`
-  const env = {
-    PATH: process.env.PATH, TINKER_MODEL: 'fixture', TINKER_HOME: home, TINKER_FILES: dir,
-    TINKER_WRITE: '1', TINKER_URL: origin + '/chat', TINKER_ORIGIN: origin,
-    TINKER_API_KEY: 'not-a-real-key'
-  }
-  const cli = async (...args) => (await run('target/tinker', args, {env, timeout: 20000})).stdout.trim()
-  return {dir, home, origin, env, cli}
-}
+import { answer, execute, fixture } from './fixture.mjs'
 
 test('real VM resumes across CLI processes, gating each nested effect exactly once', async t => {
   let model = 0, fetches = 0
@@ -154,6 +120,57 @@ test('a killed model attempt releases the writer and resumes the same turn', {ti
   assert.equal(agent.phase, 'Requesting')
   assert.equal(await cli('persistent', 'one', 'resume'), 'resumed')
   assert.equal(requests, 2)
+})
+
+test('automatic calls share one interpreter process per script, never across scripts', async t => {
+  const {dir, env, cli} = await fixture(t, (_, body) => {
+    const results = body.messages.filter(m => m.role === 'tool')
+    if (results.length) return answer(JSON.stringify(results.map(m => m.content)))
+    const reply = execute("return (await Bun.file('area').text()) + (await Bun.file('unit').text())")
+    const calls = reply.choices[0].message.tool_calls
+    calls.push({...calls[0], id: 'call_2'})
+    return reply
+  })
+  const runtime = await mkdtemp(join(tmpdir(), 'tinker-engine-'))
+  const log = join(runtime, 'children')
+  env.TINKER_ENGINE = join(runtime, 'record.mjs')
+  await writeFile(env.TINKER_ENGINE, `
+    import {appendFileSync} from 'node:fs'
+    appendFileSync(${JSON.stringify(log)}, process.pid + '\\n')
+    await import(${JSON.stringify(new URL('../sandbox/run.mjs', import.meta.url).href)})
+  `)
+  await writeFile(join(dir, 'area'), '1200')
+  await writeFile(join(dir, 'unit'), ' sq ft')
+  assert.deepEqual(JSON.parse(await cli('agent', 'measure')), ['1200 sq ft', '1200 sq ft'])
+  const workers = (await readFile(log, 'utf8')).trim().split('\n')
+  assert.equal(workers.length, 2)
+  assert.notEqual(workers[0], workers[1])
+  for (const pid of workers) assert.throws(() => process.kill(Number(pid), 0), {code:'ESRCH'})
+})
+
+test('a lost worker resumes from a saved receipt, not a second file read', async t => {
+  const {dir, env, cli} = await fixture(t, (_, body) => {
+    if (body.messages.at(-1).role === 'tool') return answer(body.messages.at(-1).content)
+    return execute("return await Bun.file('data').text()")
+  })
+  const runtime = await mkdtemp(join(tmpdir(), 'tinker-engine-'))
+  env.TINKER_ENGINE = join(runtime, 'one-step.mjs')
+  await writeFile(env.TINKER_ENGINE, `
+    import {createInterface} from 'node:readline'
+    import {runFromText} from ${JSON.stringify(new URL('../sandbox/bridge.mjs', import.meta.url).href)}
+    const lines = createInterface({input: process.stdin})
+    for await (const line of lines) {
+      if (JSON.parse(line).snapshot) process.exit(1)
+      console.log(JSON.stringify(await runFromText(line)))
+    }
+  `)
+  await writeFile(join(dir,'data'), 'original')
+  const step = (...args) => cli('persistent','receipt',...args)
+  await assert.rejects(step('prompt','one','read'), /Transport/)
+  assert.equal(JSON.parse(await step('status')).phase, 'Phase.Script')
+  await writeFile(join(dir,'data'), 'changed')
+  delete env.TINKER_ENGINE
+  assert.equal(await step('resume'), 'original')
 })
 
 test('revoked MCP cannot approve; offline deny and cancel still commit without discovery', async t => {
