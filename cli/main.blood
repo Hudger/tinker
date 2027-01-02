@@ -21,6 +21,8 @@ TINKER_PROTOCOL: responses (default), chat, messages. TINKER_MODE: full (default
 TINKER_HOME: private checkpoint directory; TINKER_ENGINE: absolute path to sandbox/run.mjs.
 Optional: TINKER_FILES (dedicated directory), TINKER_WRITE=1, TINKER_ORIGIN (one fetch origin),
 HUDGER_AGENT_TOKEN (read-only by default), TINKER_HUDGER_WRITES=1. Mutations require approval.
+TINKER_SUITE=1: restricted suite_brief; requires HUDGER_AGENT_TOKEN and IRONBARK_AGENT_TOKEN.
+With TINKER_HUDGER_WRITES=1, suite proposal staging requires approval and owner review in Hudger.
 Trusted native plugins: TINKER_PLUGINS=/private/path, TINKER_ENABLE=name,other.
 TINKER_AUTO_TOOLS=name_tool (comma-separated harmless tools only).
 """
@@ -164,7 +166,6 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
         show(store.control(command)?)?
         return
     }
-    let modules = registry()?
     let configured = env("TINKER_URL", "")
     let model = selected_model(configured)?
     let endpoint = endpoint_for(model.protocol, configured)?
@@ -176,6 +177,24 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
     let bin = std.path.parent(executable) catch { NotFound => fail tinker.Error.InvalidConfig }
     let engine = env("TINKER_ENGINE", std.path.join(bin, "../sandbox/run.mjs"))
     if mode == .Full && (!std.path.is_abs(engine) || !std.sys.Fs.exists(engine)?) { fail tinker.Error.InvalidConfig }
+    if env("TINKER_SUITE", "") == "1" {
+        let suite = tinker.native.Suite {
+            hudger: tinker.native.Endpoint { url: env("HUDGER_MCP_URL", "https://app.hudger.com/api/mcp"), key: env("HUDGER_AGENT_TOKEN", "") },
+            ironbark: tinker.native.Endpoint { url: env("IRONBARK_MCP_URL", "https://ironbark.hudger.com/api/mcp"), key: env("IRONBARK_AGENT_TOKEN", "") },
+            writes: env("TINKER_HUDGER_WRITES", "") == "1",
+        }
+        let plugin = suite.plugin()?
+        let routing: Vec<str> = [endpoint.url.clone(), suite.hudger.url.clone(), suite.hudger.key.clone(), suite.ironbark.url.clone(), suite.ironbark.key.clone()]
+        let route = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(routing))))
+        let definition = tinker.Definition {
+            model, route, mode, plugins: [plugin], system: env("TINKER_SYSTEM", "You are a helpful assistant."),
+        }
+        provide { tinker.native.Http(endpoint), tinker.Empty, tinker.native.CodeMode(engine), tinker.native.SuiteTools(suite) } {
+            invoke(args, store, definition, command)?
+        }
+        return
+    }
+    let modules = registry()?
     let root = env("TINKER_FILES", "")
     let writable = env("TINKER_WRITE", "") == "1"
     if !root.is_empty() {

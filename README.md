@@ -6,6 +6,8 @@
 
 Run an agent inside a [Blood](https://github.com/anomalyco/blood) application. Give it tools, pause for human approval and pick up the same job after a restart. Your application decides which tools the model can call and which actions require a person.
 
+[Suite mode](docs/cli.md#restricted-suite-brief) compares Hudger work with Ironbark field signals at the same linked property. Tinker keeps the site keys local. A person can authorize staging a proposal, but only the owner can apply it in Hudger.
+
 [Try it offline](#start-here) · [Embed Tinker](docs/embedding.md) · [Write a plugin](docs/plugins.md) · [CLI guide](docs/cli.md) · [MIT license](LICENSE)
 
 ## Start here
