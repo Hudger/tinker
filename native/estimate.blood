@@ -1,0 +1,420 @@
+namespace tinker.native
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EstimateMeasureItem {
+    metric: str,
+    quantity_milli: u64,
+    count: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EstimateMeasures {
+    scope: str,
+    site_key: str,
+    version: str,
+    issuer: str,
+    proof: str,
+    items: Vec<EstimateMeasureItem>,
+    unmeasured: u64,
+    unsupported: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EstimateRemoteRow {
+    metric: str,
+    quantity_milli: u64,
+    count: u64,
+    reason: str,
+    unit_cents: u64,
+    amount_cents: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EstimatePreview {
+    version: str,
+    rows: Vec<EstimateRemoteRow>,
+    unmeasured: u64,
+    unsupported: u64,
+    subtotal: u64,
+    discount: u64,
+    tax: u64,
+    total: u64,
+}
+
+@derive(std.Json)
+priv struct EstimateRow {
+    metric: str,
+    quantity_milli: u64,
+    count: u64,
+    reason: str,
+}
+
+@derive(std.Json)
+priv struct EstimateMinimized {
+    version: str,
+    rows: Vec<EstimateRow>,
+    unmeasured: u64,
+    unsupported: u64,
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EstimateEmpty {}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EstimateStageArgs { version: str }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EstimateProposalReceipt { proposal: u64 }
+
+@derive(Copy, std.Json)
+priv struct EstimateQueued { queued: u64 }
+
+priv struct CheckedEstimate {
+    evidence: str,
+    preview: EstimatePreview,
+    priced_count: u64,
+}
+
+priv const ESTIMATE_MAX_SAFE: u64 = 9007199254740991
+priv const ESTIMATE_MAX_ENTRIES: u64 = 500
+priv const ESTIMATE_MAX_QTY_MILLI: u64 = 999999999
+priv const ESTIMATE_MAX_EVIDENCE_BYTES: u64 = 4096
+priv const ESTIMATE_MAX_CENTS: u64 = 99999999999
+
+pub fn valid_estimate_id(id: u64) -> bool {
+    id > 0 && id <= ESTIMATE_MAX_SAFE
+}
+
+pub fn valid_scope_id(value: str) -> bool {
+    if value.len() != 36 { return false }
+    for i in 0..36u64 {
+        let b = value.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' { return false }
+        } else if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn valid_canonical_positive(value: str) -> bool {
+    if value.is_empty() || value.len() > 64 || value.byte(0) == '0' { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn estimate_metric(value: str) -> bool {
+    match value {
+        "tree" | "turf_sqft" | "bed_sqft" | "path_ft" | "boundary_ft" => true,
+        _ => false,
+    }
+}
+
+// Exact half-up rounding for (quantity_milli * unit_cents) / 1000 without overflow.
+priv fn round_milli_cents(quantity_milli: u64, unit_cents: u64) -> u64 fails { tinker.Error } {
+    let q = quantity_milli / 1000
+    let r = quantity_milli % 1000
+    let uq = unit_cents / 1000
+    let ur = unit_cents % 1000
+    let whole = std.u64.checked_mul(q, unit_cents) catch { std.Overflow => fail .InvalidReply }
+    let part1 = std.u64.checked_mul(r, uq) catch { std.Overflow => fail .InvalidReply }
+    let part2 = (r * ur + 500) / 1000
+    let sum = std.u64.checked_add(whole, part1) catch { std.Overflow => fail .InvalidReply }
+    std.u64.checked_add(sum, part2) catch { std.Overflow => fail .InvalidReply }
+}
+
+priv fn validate_measures(data: std.json.Value, scope_id: str) -> (EstimateMeasures, str) fails { tinker.Error } {
+    if !data.is_object() { fail .InvalidReply }
+    let evidence = data.encode()
+    if evidence.len() > ESTIMATE_MAX_EVIDENCE_BYTES { fail .InvalidReply }
+    let measures = std.json.decode<EstimateMeasures>(evidence) catch { std.json.Bad => fail .InvalidReply }
+    if measures.scope != scope_id ||
+        !suite_hex(measures.site_key) ||
+        !suite_hex(measures.version) ||
+        !valid_canonical_positive(measures.issuer) ||
+        !suite_hex(measures.proof) ||
+        measures.unmeasured > ESTIMATE_MAX_ENTRIES ||
+        measures.unsupported > ESTIMATE_MAX_ENTRIES {
+        fail .InvalidReply
+    }
+    let seen: Set<str> = Set.new()
+    let measured_count: u64 = 0
+    for item in measures.items {
+        if !estimate_metric(item.metric) || !seen.insert(item.metric.clone()) { fail .InvalidReply }
+        if item.count == 0 || item.count > ESTIMATE_MAX_ENTRIES { fail .InvalidReply }
+        if item.quantity_milli == 0 || item.quantity_milli > ESTIMATE_MAX_QTY_MILLI { fail .InvalidReply }
+        if item.metric == "tree" {
+            let expected = std.u64.checked_mul(item.count, 1000) catch { std.Overflow => fail .InvalidReply }
+            if item.quantity_milli != expected { fail .InvalidReply }
+        }
+        measured_count = std.u64.checked_add(measured_count, item.count) catch { std.Overflow => fail .InvalidReply }
+        if measured_count > ESTIMATE_MAX_ENTRIES { fail .InvalidReply }
+    }
+    let total = std.u64.checked_add(measured_count, measures.unmeasured) catch { std.Overflow => fail .InvalidReply }
+    total = std.u64.checked_add(total, measures.unsupported) catch { std.Overflow => fail .InvalidReply }
+    if total == 0 || total > ESTIMATE_MAX_ENTRIES { fail .InvalidReply }
+    (measures, evidence)
+}
+
+priv fn validate_preview(measures: EstimateMeasures, data: std.json.Value) -> (EstimatePreview, u64) fails { tinker.Error } {
+    if !data.is_object() { fail .InvalidReply }
+    let preview = std.json.decode<EstimatePreview>(data.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if !suite_hex(preview.version) ||
+        preview.unmeasured != measures.unmeasured ||
+        preview.unsupported != measures.unsupported ||
+        preview.rows.len() != measures.items.len() ||
+        preview.subtotal > ESTIMATE_MAX_CENTS || preview.total > ESTIMATE_MAX_CENTS {
+        fail .InvalidReply
+    }
+    let seen: Set<str> = Set.new()
+    let expected_subtotal: u64 = 0
+    let priced_count: u64 = 0
+    for row in preview.rows {
+        if !estimate_metric(row.metric) || !seen.insert(row.metric.clone()) { fail .InvalidReply }
+        let matched = false
+        for item in measures.items {
+            if item.metric == row.metric {
+                if item.quantity_milli != row.quantity_milli || item.count != row.count { fail .InvalidReply }
+                matched = true
+            }
+        }
+        if !matched { fail .InvalidReply }
+        if row.reason == "priced" {
+            if row.unit_cents == 0 || row.unit_cents > ESTIMATE_MAX_CENTS || row.amount_cents == 0 { fail .InvalidReply }
+            let expected = round_milli_cents(row.quantity_milli, row.unit_cents)?
+            if row.amount_cents != expected { fail .InvalidReply }
+            expected_subtotal = std.u64.checked_add(expected_subtotal, row.amount_cents) catch { std.Overflow => fail .InvalidReply }
+            priced_count += 1
+        } else if row.reason == "no_rate" {
+            if row.unit_cents != 0 || row.amount_cents != 0 { fail .InvalidReply }
+        } else {
+            fail .InvalidReply
+        }
+    }
+    if preview.subtotal != expected_subtotal { fail .InvalidReply }
+    if preview.discount > preview.subtotal { fail .InvalidReply }
+    let after_discount = std.u64.checked_sub(preview.subtotal, preview.discount) catch { std.Overflow => fail .InvalidReply }
+    if preview.tax > after_discount { fail .InvalidReply }
+    let expected_total = std.u64.checked_add(after_discount, preview.tax) catch { std.Overflow => fail .InvalidReply }
+    if preview.total != expected_total { fail .InvalidReply }
+    (preview, priced_count)
+}
+
+priv fn estimate_minimize(preview: EstimatePreview) -> EstimateMinimized {
+    let rows: Vec<EstimateRow> = []
+    for row in preview.rows {
+        rows.push(EstimateRow {
+            metric: row.metric.clone(),
+            quantity_milli: row.quantity_milli,
+            count: row.count,
+            reason: row.reason.clone(),
+        })
+    }
+    EstimateMinimized {
+        version: preview.version.clone(),
+        rows,
+        unmeasured: preview.unmeasured,
+        unsupported: preview.unsupported,
+    }
+}
+
+priv fn format_cents(cents: u64) -> str {
+    let dollars = cents / 100
+    let rem = cents % 100
+    let pad = if rem < 10 { "0" } else { "" }
+    let out = "$"
+    out.push("${dollars}.${pad}${rem}")
+    out
+}
+
+priv fn format_milli(milli: u64) -> str {
+    let whole = milli / 1000
+    let frac = milli % 1000
+    if frac == 0 { return "${whole}" }
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    "${whole}.${pad}${frac}"
+}
+
+priv fn format_estimate_plain(preview: EstimatePreview, header: str) -> str {
+    let out = "${header}\nPreview version: ${preview.version}\n"
+    if preview.rows.is_empty() {
+        out.push("No measured rows.\n")
+    } else {
+        for row in preview.rows {
+            let qty = if row.metric == "tree" { "${row.count}" } else { format_milli(row.quantity_milli) }
+            if row.reason == "priced" {
+                out.push("- ${row.metric}: ${qty} (${row.count} items) @ ${format_cents(row.unit_cents)} = ${format_cents(row.amount_cents)}\n")
+            } else {
+                out.push("- ${row.metric}: ${qty} (${row.count} items) — held (${row.reason})\n")
+            }
+        }
+    }
+    out.push("Unmeasured: ${preview.unmeasured} · Unsupported: ${preview.unsupported}\n")
+    out.push("Subtotal: ${format_cents(preview.subtotal)} · Discount: ${format_cents(preview.discount)} · Tax: ${format_cents(preview.tax)} · Total: ${format_cents(preview.total)}")
+    out
+}
+
+priv fn estimate_remote(endpoint: Endpoint, name: str, args: str) -> std.json.Value
+    needs { std.sys.Process } fails { tinker.Error } {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(name)},\"arguments\":$args}}"
+    let value = rpc(suite_grant(endpoint), body)?
+    let content = std.json.decode<Content>(value.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if content.isError { fail .Rejected }
+    let .Some(data) = content.structuredContent else { fail .InvalidReply }
+    data
+}
+
+priv fn estimate_can_stage(endpoint: Endpoint) -> bool needs { std.sys.Process } fails { tinker.Error } {
+    let value = rpc(suite_grant(endpoint), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#)?
+    let catalog = std.json.decode<Catalog>(value.encode()) catch { std.json.Bad => fail .InvalidReply }
+    for tool in catalog.tools { if tool.name == "stage_measured_estimate" { return true } }
+    false
+}
+
+priv fn fetch_estimate(s: Suite) -> CheckedEstimate needs { std.sys.Process } fails { tinker.Error } {
+    s.validate()?
+    let ib_args = std.json.Writer.new()
+    ib_args.begin_object()
+    ib_args.field_str("scope", s.scope_id)
+    ib_args.end_object()
+    let ib_data = estimate_remote(s.ironbark, "get_estimate_measures", ib_args.finish())?
+    let (measures, evidence) = validate_measures(ib_data, s.scope_id)?
+    let hd_args = std.json.Writer.new()
+    hd_args.begin_object()
+    hd_args.field_u64("estimate", s.estimate_id)
+    hd_args.field_str("evidence", evidence)
+    hd_args.end_object()
+    let hd_data = estimate_remote(s.hudger, "preview_measured_estimate", hd_args.finish())?
+    let (preview, priced_count) = validate_preview(measures, hd_data)?
+    CheckedEstimate { evidence, preview, priced_count }
+}
+
+priv fn send_estimate_stage(s: Suite, evidence: str, version: str) -> EstimateProposalReceipt
+    needs { std.sys.Process } fails { tinker.Error } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_u64("id", 1)
+    w.field_str("method", "tools/call")
+    w.key("params")
+    w.begin_object()
+    w.field_str("name", "stage_measured_estimate")
+    w.key("arguments")
+    w.begin_object()
+    w.field_u64("estimate", s.estimate_id)
+    w.field_str("evidence", evidence)
+    w.field_str("version", version)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    let value = rpc(suite_grant(s.hudger), w.finish())?
+    let content = std.json.decode<Content>(value.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if content.isError { fail .Rejected }
+    let .Some(data) = content.structuredContent else { fail .InvalidReply }
+    if !data.is_object() { fail .InvalidReply }
+    let receipt = std.json.decode<EstimateProposalReceipt>(data.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if receipt.proposal == 0 || receipt.proposal > ESTIMATE_MAX_SAFE { fail .InvalidReply }
+    receipt
+}
+
+pub fn Suite.estimate_report(s: Suite, json: bool) -> str needs { std.sys.Process } fails { tinker.Error } {
+    let checked = fetch_estimate(s)?
+    if json { return std.json.encode(estimate_minimize(checked.preview)) }
+    let out = format_estimate_plain(checked.preview, "Measured estimate preview")
+    out.push("\nRead-only; nothing was staged or written.")
+    out
+}
+
+pub fn Suite.estimate_stage(s: Suite, version: str) -> str needs { std.sys.Process } fails { tinker.Error } {
+    s.validate()?
+    if !suite_hex(version) { fail .InvalidInput }
+    if !estimate_can_stage(s.hudger)? { fail .Unauthorized }
+    let checked = fetch_estimate(s)?
+    if checked.preview.version != version { fail .Conflict }
+    if checked.priced_count == 0 { fail .Rejected }
+    let receipt = send_estimate_stage(s, checked.evidence, version)?
+    let base = s.hudger.url[0..s.hudger.url.len() - "/api/mcp".len()]
+    let out = format_estimate_plain(checked.preview, "Measured estimate staged for owner review")
+    out.push("\nProposal: ${receipt.proposal}\nReview: ${base}/estimates/measured?id=${s.estimate_id}&proposal=${receipt.proposal}")
+    out
+}
+
+priv fn estimate_tools(writes: bool) -> Vec<tinker.Tool> {
+    let tools: Vec<tinker.Tool> = [tinker.Tool {
+        name: "suite_estimate",
+        description: "Preview measured estimate rows from Ironbark and Hudger for the configured target. Returns minimized counts and pricing statuses only.",
+        schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        approval: false,
+    }]
+    if writes {
+        tools.push(tinker.Tool {
+            name: "stage_measured_estimate",
+            description: "Stage the verified measured estimate preview for owner review in Hudger; does not apply or issue the estimate.",
+            schema: r#"{"type":"object","properties":{"version":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["version"],"additionalProperties":false}"#,
+            approval: true,
+        })
+    }
+    tools
+}
+
+priv fn estimate_call(s: Suite, call: tinker.Call) -> tinker.ToolResult needs { std.sys.Process } fails { tinker.Error } {
+    if call.name == "suite_estimate" {
+        let .Ok(_) = try std.json.decode<EstimateEmpty>(call.arguments) else {
+            return tinker.ToolResult { text: "Invalid estimate arguments.", failed: true }
+        }
+        let .Ok(checked) = try fetch_estimate(s) else {
+            return tinker.ToolResult { text: "No complete estimate preview. Check access and refresh.", failed: true }
+        }
+        return tinker.ToolResult { text: std.json.encode(estimate_minimize(checked.preview)) }
+    }
+    if call.name == "stage_measured_estimate" {
+        if !s.writes { fail .Unauthorized }
+        let .Ok(args) = try std.json.decode<EstimateStageArgs>(call.arguments) else {
+            return tinker.ToolResult { text: "Invalid estimate staging request.", failed: true }
+        }
+        if !suite_hex(args.version) {
+            return tinker.ToolResult { text: "Invalid estimate staging request.", failed: true }
+        }
+        s.validate()?
+        let allowed = estimate_can_stage(s.hudger) catch {
+            tinker.Error.Unauthorized | tinker.Error.Rejected => return tinker.ToolResult { text: "Estimate staging access denied.", failed: true },
+            tinker.Error.InvalidConfig | tinker.Error.InvalidInput | tinker.Error.InvalidReply | tinker.Error.Limit |
+            tinker.Error.Transport | tinker.Error.Timeout | tinker.Error.RateLimited | tinker.Error.Unavailable =>
+                return tinker.ToolResult { text: "Estimate staging check failed.", failed: true },
+            _ => ?,
+        }
+        if !allowed { return tinker.ToolResult { text: "Estimate staging access denied.", failed: true } }
+        let checked = fetch_estimate(s) catch {
+            tinker.Error.Unauthorized | tinker.Error.Rejected => return tinker.ToolResult { text: "Estimate staging access denied.", failed: true },
+            tinker.Error.InvalidConfig | tinker.Error.InvalidInput | tinker.Error.InvalidReply | tinker.Error.Limit |
+            tinker.Error.Transport | tinker.Error.Timeout | tinker.Error.RateLimited | tinker.Error.Unavailable =>
+                return tinker.ToolResult { text: "Estimate staging check failed.", failed: true },
+            _ => ?,
+        }
+        if checked.preview.version != args.version {
+            return tinker.ToolResult { text: "Estimate preview version changed.", failed: true }
+        }
+        if checked.priced_count == 0 {
+            return tinker.ToolResult { text: "Estimate preview has no priced rows.", failed: true }
+        }
+        // Only the Hudger staging call crosses the uncertainty boundary. Transport or
+        // receipt failures propagate so Persistent enters NeedsResolution without replay.
+        let _receipt = send_estimate_stage(s, checked.evidence, args.version) catch {
+            tinker.Error.Unauthorized | tinker.Error.Rejected => return tinker.ToolResult { text: "Estimate staging rejected.", failed: true },
+            _ => ?,
+        }
+        return tinker.ToolResult { text: std.json.encode(EstimateQueued { queued: 1 }) }
+    }
+    fail .InvalidInput
+}

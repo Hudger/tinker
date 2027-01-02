@@ -1,16 +1,17 @@
 # Field-service agent benchmark
 
-**January 2, 2027 · Seven comparison products · Nine vendor sources.**
+**January 2, 2027 · Seven comparison products · Ten vendor sources.**
 An office manager starts the day with a missed tree visit. Can an agent find
 related office work, prepare one action, leave the decision to the owner and
 find out what happened? We tested that sequence on Hudger App, Ironbark and
 Tinker. We also looked at what other products document about winning and
 scheduling a new job.
 
-The biggest difference is where the work stops. Our tested workflow ends
-with a verified office edit. ServiceTitan describes turning a lead into
-a booked appointment. Jobber describes preparing quotes for review.
-Neither customer contact nor booking is part of our rounds test.
+The [measured estimate test](estimate-benchmark.md) starts with a saved
+work sheet and owner-approved rates. All 28 quantities matched the reference.
+Jobber documents a different starting point: a customer request. ServiceTitan
+describes turning a lead into a booked appointment. We have not tested
+customer contact or autonomous booking in our suite.
 
 The separate [dispatch benchmark](dispatch-benchmark.md) covers crew
 recommendations and dispatcher review. Crew fit placed all 10 urgent
@@ -39,8 +40,8 @@ tested workflow does not perform this action.
 
 | Product | Intake | Outreach | Book | Quote | Dispatch | Brief | Review | Track |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Hudger + Ironbark + Tinker | Out | Out | Out | Out | [Test](dispatch-benchmark.md) | Sim | Test | Test |
-| Jobber [1][2] | Claim | Claim | Claim | Claim | ? | Beta | Beta | Part |
+| Hudger + Ironbark + Tinker | Out | Out | Out | [Test](estimate-benchmark.md) | [Test](dispatch-benchmark.md) | Sim | Test | Test |
+| Jobber [1][2][10] | Claim | Claim | Claim | Doc | ? | Beta | Doc | Part |
 | ServiceTitan [3][4] | ? | Doc | Doc | ? | Doc | ? | ? | Doc |
 | Housecall Pro [5] | Doc | ? | ? | ? | ? | ? | ? | Doc |
 | ArboStar [6] | Beta | Beta | ? | Beta | Beta | ? | ? | Part |
@@ -88,7 +89,7 @@ site keys and credentials in the output and checkpoint. These timings
 are individual local observations, not production latency estimates.
 
 To reproduce, build [Tinker](../README.md#start-here) including the CLI,
-use a committed Hudger App checkout through migration `0028` and build
+use a committed Hudger App checkout through migration `0029` and build
 Ironbark with `bun run check`. With the three repositories side by side:
 
 ```sh
@@ -118,9 +119,9 @@ does not establish overnight operation or delivery to a phone.
 2. **Dispatch at scale.** Extend the two-person cases to larger days.
    Compare entered travel allowances with measured trips, and test
    territory restrictions and shared equipment contention separately.
-3. **Estimate preparation.** Use an approved price book and measured tree
-   work. Compare quantities and totals to the estimator's reference,
-   count unsupported line items and require review before sending.
+3. **Field accuracy.** Compare surveyed properties with independent
+   estimator decisions. Measure missing work, labor allowances and review
+   time in addition to the synthetic quantity and pricing checks.
 
 For a comparative claim, run the same cases in authorized accounts on
 identified plans. Record failures, interventions, time to decision and
@@ -157,3 +158,6 @@ cost per correct result, including nights and changed grants.
 9. [Granum AskLMN](https://granum.com/lp/asklmn-coming-soon/) describes
    closed-beta questions over account data. Users ask for the answers;
    the page explicitly excludes record changes.
+10. [Jobber Automations](https://help.getjobber.com/en/articles/automations)
+    documents draft quotes from requests, templates and past quotes,
+    followed by review and sending. This is separate from Teammate beta.

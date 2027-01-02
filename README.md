@@ -12,6 +12,8 @@ Run an agent inside a [Blood](https://github.com/anomalyco/blood) application. G
 
 [Dispatch fit](docs/cli.md#dispatch-fit) shows which visits fit a qualified crew's shift, including equipment and travel. An urgent Ironbark alert can change the proposed order. Tinker explains what's held and links to Hudger for review without booking anything. See the [dispatch benchmark](docs/dispatch-benchmark.md).
 
+[Measured estimates](docs/cli.md#measured-estimate) turn a saved Ironbark work sheet into a proposal using rates the owner approved in Hudger. Review held work and prices before staging. Only the owner can apply it to the draft. See the [estimate benchmark](docs/estimate-benchmark.md).
+
 [Try it offline](#start-here) · [Embed Tinker](docs/embedding.md) · [Write a plugin](docs/plugins.md) · [CLI guide](docs/cli.md) · [MIT license](LICENSE)
 
 ## Start here
