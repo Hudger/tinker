@@ -14,6 +14,8 @@ Run an agent inside a [Blood](https://github.com/anomalyco/blood) application. G
 
 [Measured estimates](docs/cli.md#measured-estimate) turn a saved Ironbark work sheet into a proposal using rates the owner approved in Hudger. Review held work and prices before staging. Only the owner can apply it to the draft. See the [estimate benchmark](docs/estimate-benchmark.md).
 
+With [Intake](docs/cli.md#intake), Tinker can offer a customer a time in a private web inbox and reserve an estimate call after they confirm. Review each action or authorize a dedicated runner. The model gets no name or phone number. See the [booking tests and comparison](docs/intake-benchmark.md).
+
 [Try it offline](#start-here) · [Embed Tinker](docs/embedding.md) · [Write a plugin](docs/plugins.md) · [CLI guide](docs/cli.md) · [MIT license](LICENSE)
 
 ## Start here

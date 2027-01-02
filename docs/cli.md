@@ -86,6 +86,51 @@ Automatic calls in one script can reuse one Node process. Each step still restor
 
 ## Tool grants
 
+### Intake
+
+`target/tinker intake [--json]` reads the next intake action without a model.
+Set `HUDGER_AGENT_TOKEN` privately to the owner's 24-hour **Intake agent**
+grant from Hudger Account. This takes the owner's one agent slot. The
+Worker needs migration `0030` and a Crew fit shift with the `callback`
+skill for the day in question. `HUDGER_MCP_URL` follows
+the same production-or-loopback restrictions as suite mode. Both output modes
+return the same minimized JSON: action, version, date, clock, minutes and reason.
+No property or contact details are sent to a model.
+
+After a human reviews the action, `target/tinker intake --advance VERSION`
+checks the live grant and refreshes the action before making one request. The
+version must still match. The Worker separately enforces the owner grant and
+customer confirmation. An offer appears in the private inbox, a booking
+reserves a real 30-minute call, and a handoff ends automation. No SMS,
+email or phone call is sent by Tinker. An interrupted or
+malformed advance response may represent a completed write: investigate in
+Hudger before taking any further action, rather than retrying blindly.
+
+For a persistent model session set `TINKER_INTAKE=1`. Its catalog contains only
+`get_intake_action({})`. Set `TINKER_HUDGER_WRITES=1` to additionally expose
+`advance_intake({version})`, which pauses for human approval. Approval checks
+the grant and refreshes the action again. A changed token or endpoint requires a
+new session; an uncertain write enters `NeedsResolution` and is not replayed.
+Intake rejects suite, rounds, dispatch, estimate, file and network modes rather
+than combining their tools. Protect the persistent checkpoint directory.
+
+For unattended scheduling, start a dedicated process with the intake grant:
+
+```sh
+TINKER_INTAKE=1 TINKER_HUDGER_WRITES=1 target/tinker intake serve 15
+```
+
+This command grants standing approval to advance **one eligible action per
+scan** without a model. It does not override customer consent or confirm an
+offer for them. The interval is 5–300 seconds. Output is one JSON state per
+transition (`offered`, `booked`, `human`) plus `idle` on entering an empty
+queue. Keep one runner per token. Stop it before rotating the grant. A stale
+version, revoked grant, failed request or unexpected receipt stops the
+process. Inspect the Callback desk before restarting. Do not auto-restart
+on failure. See [tested behavior and limitations](intake-benchmark.md).
+
+### Other tool grants
+
 | Opt-in grant | Tools and limits |
 | --- | --- |
 | `TINKER_FILES=/absolute/dedicated/directory` | `read_file`, `file_exists`, `glob`. Relative paths, non-hidden regular files, UTF-8, 1 MiB reads. `Bun.file(path).text()`, `.json()`, `.exists()`, `new Bun.Glob("**/*.txt").scan()`. |

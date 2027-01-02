@@ -1,0 +1,101 @@
+namespace tinker.native
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct IntakeAction { action: str, version: str, date: str, clock: str, minutes: u64, reason: str }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct IntakeEmpty {}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct IntakeVersion { version: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct IntakeReceipt { state: str }
+
+pub struct Intake { endpoint: Endpoint, writes: bool = false }
+
+pub fn Intake.validate(s: Intake) fails { tinker.Error } {
+    if s.endpoint.key.is_empty() || !suite_url(s.endpoint.url, "https://app.hudger.com/api/mcp") { fail .InvalidConfig }
+}
+
+priv fn intake_clock(s: str) -> bool {
+    if s.len() != 5 || s.byte(2) != ':' { return false }
+    for i in [0u64, 1, 3, 4] { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    s >= "08:00" && s <= "17:30" && (s.byte(3) - '0') * 10 + s.byte(4) - '0' < 60
+}
+
+priv fn intake_read(s: Intake) -> IntakeAction needs { std.sys.Process } fails { tinker.Error } {
+    s.validate()?
+    let data = estimate_remote(s.endpoint, "get_intake_action", "{}")?
+    let a = std.json.decode<IntakeAction>(data.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if a.action == "idle" {
+        if !a.version.is_empty() || !a.date.is_empty() || !a.clock.is_empty() || a.minutes != 0 || a.reason != "empty" { fail .InvalidReply }
+        return a
+    }
+    if !suite_hex(a.version) || !suite_date(a.date) || a.minutes != 30 { fail .InvalidReply }
+    if a.action == "offer" && a.reason == "available" && intake_clock(a.clock) { return a }
+    if a.action == "book" && a.reason == "confirmed" && intake_clock(a.clock) { return a }
+    if a.action == "handoff" && a.clock.is_empty() && (a.reason == "capacity" || a.reason == "changed" || a.reason == "expired") { return a }
+    fail .InvalidReply
+}
+
+pub fn Intake.report(s: Intake) -> str needs { std.sys.Process } fails { tinker.Error } {
+    std.json.encode(intake_read(s)?)
+}
+
+// Only the explicit service command has standing authority. Model tools
+// always pass through the per-action approval barrier instead.
+pub fn Intake.serve_once(s: Intake) -> str needs { std.sys.Process } fails { tinker.Error } {
+    if !s.writes { fail .Unauthorized }
+    let step = intake_read(s)?
+    if step.action == "idle" { return std.json.encode(IntakeReceipt { state: "idle" }) }
+    s.advance(step.version)?
+}
+
+pub fn Intake.advance(s: Intake, version: str) -> str needs { std.sys.Process } fails { tinker.Error } {
+    s.validate()?
+    if !suite_hex(version) { fail .InvalidInput }
+    let catalog = rpc(suite_grant(s.endpoint), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#)?
+    let available = std.json.decode<Catalog>(catalog.encode()) catch { std.json.Bad => fail .InvalidReply }
+    let allowed = false
+    for tool in available.tools { if tool.name == "advance_intake" { allowed = true } }
+    if !allowed { fail .Unauthorized }
+    let action = intake_read(s)?
+    if action.version != version || action.action == "idle" { fail .Conflict }
+    let data = estimate_remote(s.endpoint, "advance_intake", std.json.encode(IntakeVersion { version: version.clone() }))?
+    let receipt = std.json.decode<IntakeReceipt>(data.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if (action.action == "offer" && receipt.state != "offered") ||
+       (action.action == "book" && receipt.state != "booked") ||
+       (action.action == "handoff" && receipt.state != "human") { fail .InvalidReply }
+    std.json.encode(receipt)
+}
+
+pub fn Intake.plugin(s: Intake) -> tinker.Plugin fails { tinker.Error } {
+    s.validate()?
+    let tools: Vec<tinker.Tool> = [tinker.Tool { name: "get_intake_action", description: "Read the next minimized intake action.", schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#, approval: false }]
+    if s.writes { tools.push(tinker.Tool { name: "advance_intake", description: "Advance the current action after human approval.", schema: r#"{"type":"object","properties":{"version":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["version"],"additionalProperties":false}"#, approval: true }) }
+    tinker.Plugin { name: "intake", tools }
+}
+
+pub layer IntakeTools(s: Intake): tinker.Extensions needs { tinker.Extensions, std.sys.Process } {
+    fn invoke(job: tinker.Invocation) -> tinker.ToolResult fails { tinker.Error } {
+        if job.plugin != "intake" { return tinker.Extensions.invoke(job)? }
+        if job.call.name == "get_intake_action" {
+            let .Ok(_) = try std.json.decode<IntakeEmpty>(job.call.arguments) else { return tinker.ToolResult { text: "Invalid intake arguments.", failed: true } }
+            let .Ok(result) = try s.report() else { return tinker.ToolResult { text: "Intake read failed.", failed: true } }
+            return tinker.ToolResult { text: result }
+        }
+        if job.call.name == "advance_intake" {
+            if !s.writes { fail .Unauthorized }
+            let .Ok(args) = try std.json.decode<IntakeVersion>(job.call.arguments) else { return tinker.ToolResult { text: "Invalid intake arguments.", failed: true } }
+            // Propagate failures: a dispatch or malformed receipt may be uncertain.
+            return tinker.ToolResult { text: s.advance(args.version)? }
+        }
+        fail .InvalidInput
+    }
+    ..
+}
