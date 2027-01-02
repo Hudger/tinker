@@ -12,6 +12,11 @@ with a verified office edit. ServiceTitan describes turning a lead into
 a booked appointment. Jobber describes preparing quotes for review.
 Neither customer contact nor booking is part of our rounds test.
 
+The separate [dispatch benchmark](dispatch-benchmark.md) covers crew
+recommendations and dispatcher review. Crew fit placed all 10 urgent
+visits that could fit across ten synthetic days. Four urgent visits
+still needed attention. The agent cannot book them.
+
 ## Comparison
 
 Each column asks for an observable action, not the presence of a chat box.
@@ -34,7 +39,7 @@ tested workflow does not perform this action.
 
 | Product | Intake | Outreach | Book | Quote | Dispatch | Brief | Review | Track |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Hudger + Ironbark + Tinker | Out | Out | Out | Out | Out | Sim | Test | Test |
+| Hudger + Ironbark + Tinker | Out | Out | Out | Out | [Test](dispatch-benchmark.md) | Sim | Test | Test |
 | Jobber [1][2] | Claim | Claim | Claim | Claim | ? | Beta | Beta | Part |
 | ServiceTitan [3][4] | ? | Doc | Doc | ? | Doc | ? | ? | Doc |
 | Housecall Pro [5] | Doc | ? | ? | ? | ? | ? | ? | Doc |
@@ -83,7 +88,7 @@ site keys and credentials in the output and checkpoint. These timings
 are individual local observations, not production latency estimates.
 
 To reproduce, build [Tinker](../README.md#start-here) including the CLI,
-use a committed Hudger App checkout through migration `0027` and build
+use a committed Hudger App checkout through migration `0028` and build
 Ironbark with `bun run check`. With the three repositories side by side:
 
 ```sh
@@ -110,9 +115,9 @@ does not establish overnight operation or delivery to a phone.
    calendar, measure time to first response, correct opt-out and human
    takeover, and duplicate bookings under simultaneous requests. Require
    a fresh capacity check before committing. No live outreach in this run.
-2. **Crew fit.** Give two crews different skills, equipment, travel time
-   and availability. Measure infeasible recommendations and missed urgent
-   work. A same-site signal alone cannot establish eligibility.
+2. **Dispatch at scale.** Extend the two-person cases to larger days.
+   Compare entered travel allowances with measured trips, and test
+   territory restrictions and shared equipment contention separately.
 3. **Estimate preparation.** Use an approved price book and measured tree
    work. Compare quantities and totals to the estimator's reference,
    count unsupported line items and require review before sending.

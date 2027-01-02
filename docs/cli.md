@@ -95,6 +95,33 @@ Automatic calls in one script can reuse one Node process. Each step still restor
 
 Use a dedicated private files directory controlled exclusively by the host, separate from the executable, runtime, credentials, and checkpoint directory. Do not let other processes swap directories or links under it during a run. Tool outputs may be sent to the model. Only grant data the provider is allowed to see. Set `TINKER_ENGINE` to an absolute, trusted `sandbox/run.mjs` when relocating the binary; otherwise the CLI looks one directory above the binary directory.
 
+### Dispatch fit
+
+`tinker dispatch YYYY-MM-DD [--json]` reads both services without invoking a
+model. The date must be today or later in the services' shared operational
+date. Set `HUDGER_AGENT_TOKEN` and `IRONBARK_AGENT_TOKEN`. At issuance the
+Hudger token needs both **Field operations** and the new **Crew fit**
+(`dispatch_fit`) checkbox; the old desk grant is not sufficient and existing
+grants do not gain access automatically. The Ironbark token needs **Field desk
+only**. The standard suite endpoint overrides also apply.
+
+The command checks a Hudger fit, reads urgent Ironbark field groups, and
+matches nonempty site keys locally. It re-reads the pinned Hudger fit with all
+same-site visits as advisory priority, then rechecks Ironbark's pinned
+snapshot. A changed or invalid snapshot, denial, or date mismatch fails the
+whole report. These reads are not a distributed transaction. JSON includes
+only anonymous row/crew/field slots, counts, times and reason codes; no site
+keys, visit IDs or versions. Human-readable output includes authenticated
+links to the pinned fit and field desk. A same-site match does not imply the
+same job. Travel allowances are 0–240 minutes per leg, not routing. Nothing
+is scheduled or written.
+
+For a model, set `TINKER_SUITE=1 TINKER_DISPATCH=1`; the only exposed tool is
+`suite_dispatch({"date":"YYYY-MM-DD"})`. It returns the same minimized JSON.
+Dispatch rejects `TINKER_ROUNDS=1` or `TINKER_HUDGER_WRITES=1` instead of
+mixing tools or approvals. Do not treat linked priority as an instruction to
+change work.
+
 ### Restricted suite brief
 
 Set `TINKER_SUITE=1`, `HUDGER_AGENT_TOKEN` (24-hour **Agent desk only** grant) and `IRONBARK_AGENT_TOKEN` (24-hour **Field desk only** grant) to use `suite_brief`. Start with `{}`. It calls both authenticated desks, validates their structured replies, and sends the model only minimized rows and matching slot links. A match means the same workspace, property and revision, not the same task. Site keys and raw MCP replies are not included. The regular file, network, Hudger and installed-plugin tools are not exposed in suite mode.
