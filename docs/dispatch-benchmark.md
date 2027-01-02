@@ -63,6 +63,27 @@ A perfect result here is not a guarantee on a larger day. Travel is
 entered in minutes for each visit, not inferred from addresses or traffic.
 Equipment is carried by one person, not allocated from shared stock.
 
+## From an Ironbark alert to a confirmed booking
+
+In a separate two-Worker run, a routine visit held the only available
+slot. An overdue Ironbark follow-up at a second visit's linked property
+changed which visit Hudger recommended. The third visit needed a lift
+the crew didn't carry. Tinker matched the sites locally. It exposed only
+`suite_dispatch` and returned no names, site keys, visit IDs or tokens to
+the model.
+
+One live OpenRouter session used 1,341 input and 917 output tokens. The
+configured model called the tool once and proposed slot 2 at 08:15,
+holding slot 1 for capacity and slot 3 for equipment. It correctly said
+nothing had been booked. This was a single synthetic example, not a
+model accuracy estimate.
+
+The schedule was unchanged until the owner submitted the signed form.
+A separate native API session then read back 60 minutes at 08:15, with
+the trip filling the 08:00–09:30 shift. A second submission returned
+409. Revoking the office grant stopped the CLI from reading a report.
+These were authenticated HTTP checks, not a visual or device test.
+
 ## What other products document
 
 Public vendor pages checked January 2, 2027. We did not operate competitor
