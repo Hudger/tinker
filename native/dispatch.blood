@@ -1,0 +1,183 @@
+namespace tinker.native
+
+@derive(std.Json)
+priv struct DispatchRemoteRow {
+    visit: u64, site_key: str, urgent: bool, crew: u64, clock: str,
+    minutes: u64, inbound: u64, outbound: u64, reason: str,
+}
+
+@derive(std.Json)
+priv struct DispatchFit { today: str, date: str, version: str, rows: Vec<DispatchRemoteRow> }
+
+@derive(std.Json)
+priv struct DispatchSite { site_key: str, slot: u64, signal: str, count: u64 }
+
+@derive(std.Json)
+priv struct DispatchField {
+    today: str, version: str, total: u64, urgent: u64, unlinked_urgent: u64, sites: Vec<DispatchSite>,
+}
+
+@derive(std.Json)
+priv struct DispatchRow {
+    slot: u64, crew: u64, clock: str, minutes: u64, inbound: u64, outbound: u64,
+    reason: str, urgent: bool, field_slot: u64,
+}
+
+@derive(std.Json)
+priv struct DispatchReport {
+    date: str, placed: u64, urgent: u64, missed_urgent: u64, unmatched_field: u64, rows: Vec<DispatchRow>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DispatchArgs { date: str }
+
+@derive(Copy)
+priv struct DispatchTrip { crew:u64, depart:u64, back:u64 }
+
+priv fn dispatch_remote(endpoint: Endpoint, name: str, args: str) -> std.json.Value
+    needs { std.sys.Process } fails { tinker.Error } {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(name)},\"arguments\":$args}}"
+    let value = rpc(suite_grant(endpoint), body)?
+    let content = std.json.decode<Content>(value.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if content.isError { fail .Rejected }
+    let .Some(data) = content.structuredContent else { fail .InvalidReply }
+    data
+}
+
+priv fn dispatch_fit(endpoint: Endpoint, args: str, date: str) -> DispatchFit needs { std.sys.Process } fails { tinker.Error } {
+    let data = dispatch_remote(endpoint, "get_dispatch_fit", args)?
+    let fit = std.json.decode<DispatchFit>(data.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if !suite_date(fit.today) || fit.date != date || !suite_hex(fit.version) || fit.rows.len() > 24 { fail .InvalidReply }
+    let visits: Vec<u64> = []
+    let trips: Vec<DispatchTrip> = []
+    for row in fit.rows {
+        if row.visit == 0 || row.visit > 9007199254740991 || visits.contains(row.visit) || row.crew > 24 ||
+            row.minutes == 0 || row.minutes > 1440 || row.inbound > 240 || row.outbound > 240 ||
+            (!row.site_key.is_empty() && !suite_hex(row.site_key)) { fail .InvalidReply }
+        visits.push(row.visit)
+        if row.crew == 0 {
+            if !row.clock.is_empty() || row.reason == "fit" { fail .InvalidReply }
+        } else {
+            if row.reason != "fit" || row.clock.len() != 5 || row.clock.byte(2) != ':' { fail .InvalidReply }
+            for n in [0u64, 1, 3, 4] { if row.clock.byte(n) < '0' || row.clock.byte(n) > '9' { fail .InvalidReply } }
+            if row.clock.byte(0) > '2' || (row.clock.byte(0) == '2' && row.clock.byte(1) > '3') || row.clock.byte(3) > '5' { fail .InvalidReply }
+            let hour = (row.clock.byte(0).to_u64()-48)*10 + (row.clock.byte(1).to_u64()-48)
+            let minute = (row.clock.byte(3).to_u64()-48)*10 + (row.clock.byte(4).to_u64()-48)
+            let start = hour*60 + minute
+            let back = start + row.minutes + row.outbound
+            if start < row.inbound || back > 1440 { fail .InvalidReply }
+            let depart = start-row.inbound
+            for trip in trips {
+                if trip.crew==row.crew && depart<trip.back && trip.depart<back { fail .InvalidReply }
+            }
+            trips.push(DispatchTrip { crew:row.crew, depart, back })
+        }
+        if row.reason != "fit" && row.reason != "no_crew" && row.reason != "skills" &&
+            row.reason != "equipment" && row.reason != "availability" && row.reason != "travel" &&
+            row.reason != "capacity" && row.reason != "stale" { fail .InvalidReply }
+    }
+    fit
+}
+
+priv fn dispatch_field(endpoint: Endpoint, args: str) -> DispatchField needs { std.sys.Process } fails { tinker.Error } {
+    let data = dispatch_remote(endpoint, "get_field_dispatch", args)?
+    let field = std.json.decode<DispatchField>(data.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if !suite_date(field.today) || !suite_hex(field.version) || field.total > 2400 ||
+        field.urgent > field.total || field.unlinked_urgent > field.urgent || field.sites.len() > 2400 { fail .InvalidReply }
+    let sum = field.unlinked_urgent
+    let seen:Set<str> = Set.new()
+    let last:u64=0
+    for site in field.sites {
+        if !suite_hex(site.site_key) || !seen.insert(site.site_key.clone()) || site.slot <= last || site.slot > field.urgent ||
+            !field_urgent(site.signal) || site.count == 0 || site.count > field.urgent - sum { fail .InvalidReply }
+        last=site.slot
+        sum += site.count
+    }
+    if sum != field.urgent { fail .InvalidReply }
+    field
+}
+
+priv fn dispatch_scan(s: Suite, date: str, json: bool) -> str needs { std.sys.Process } fails { tinker.Error } {
+    s.validate()?
+    if !suite_date(date) { fail .InvalidInput }
+    let h = dispatch_fit(s.hudger, "{\"date\":${std.json.encode(date)}}", date)?
+    if date < h.today { fail .InvalidInput }
+    let field = dispatch_field(s.ironbark, "{}")?
+    if h.today != field.today { fail .Rejected }
+    let priority = ""
+    for row in h.rows {
+        let matched = false
+        for site in field.sites { if !row.site_key.is_empty() && row.site_key == site.site_key { matched = true } }
+        if matched {
+            if !priority.is_empty() { priority.push(",") }
+            priority.push("${row.visit}")
+        }
+    }
+    let args = "{\"date\":${std.json.encode(date)},\"version\":${std.json.encode(h.version)},\"priority\":${std.json.encode(priority)}}"
+    let fit = dispatch_fit(s.hudger, args, date)?
+    if fit.today != h.today || fit.version != h.version || fit.rows.len() != h.rows.len() { fail .Rejected }
+    for n in 0..h.rows.len() {
+        let a = h.rows[n]
+        let b = fit.rows[n]
+        if a.visit != b.visit || a.site_key != b.site_key || a.urgent != b.urgent ||
+            a.minutes != b.minutes || a.inbound != b.inbound || a.outbound != b.outbound { fail .Rejected }
+    }
+    let checked = dispatch_field(s.ironbark, "{\"version\":${std.json.encode(field.version)}}")?
+    if std.json.encode(checked) != std.json.encode(field) { fail .Rejected }
+    let report = DispatchReport { date: date.clone(), placed: 0, urgent: 0, missed_urgent: 0, unmatched_field: field.unlinked_urgent, rows: [] }
+    for site in field.sites {
+        let matched = false
+        for row in fit.rows { if !row.site_key.is_empty() && row.site_key == site.site_key { matched = true } }
+        if !matched { report.unmatched_field += site.count }
+    }
+    for n in 0..fit.rows.len() {
+        let row = fit.rows[n]
+        let field_slot: u64 = 0
+        for site in field.sites {
+            if !row.site_key.is_empty() && row.site_key == site.site_key && field_slot == 0 { field_slot = site.slot }
+        }
+        let urgent = row.urgent || field_slot != 0
+        if row.crew != 0 { report.placed += 1 }
+        if urgent {
+            report.urgent += 1
+            if row.crew == 0 { report.missed_urgent += 1 }
+        }
+        report.rows.push(DispatchRow { slot: n + 1, crew: row.crew, clock: row.clock.clone(), minutes: row.minutes,
+            inbound: row.inbound, outbound: row.outbound, reason: row.reason.clone(), urgent, field_slot })
+    }
+    if json { return std.json.encode(report) }
+    let base = s.hudger.url[0..s.hudger.url.len()-"/api/mcp".len()]
+    let out = "Dispatch fit · $date\n${report.placed} placed; ${report.urgent} urgent; ${report.missed_urgent} urgent unplaced. ${report.unmatched_field} unmatched field alerts.\nSame-site alerts may not be the same job. Travel estimates are explicit allowances, not routing.\n"
+    for row in report.rows {
+        let urgency = if row.urgent { "Urgent · " } else { "" }
+        let placement = if row.crew==0 { "Unplaced: ${row.reason}" } else { "Crew ${row.crew} at ${row.clock}" }
+        out.push("\n${row.slot}. ${urgency}${placement} · ${row.minutes} min; travel in ${row.inbound}, out ${row.outbound}\n")
+        out.push("  ${base}/dispatch/fit?date=${date}&version=${h.version}&priority=${priority}#fit-${row.slot}\n")
+        if row.field_slot != 0 { out.push("  ${signal_link(s.ironbark, "/field-desk", field.version, row.field_slot)}\n") }
+    }
+    out.push("\nRead-only; nothing was scheduled.")
+    out
+}
+
+pub fn Suite.dispatch_report(s: Suite, date: str, json: bool) -> str needs { std.sys.Process } fails { tinker.Error } {
+    dispatch_scan(s, date, json)?
+}
+
+priv fn dispatch_tools() -> Vec<tinker.Tool> {
+    [tinker.Tool {
+        name: "suite_dispatch", description: "Read dispatch fit and same-site urgent field alerts for a date. A site match does not prove the same job. Travel allowances are not routing.",
+        schema: r#"{"type":"object","properties":{"date":{"type":"string"}},"required":["date"],"additionalProperties":false}"#, approval: false,
+    }]
+}
+
+priv fn dispatch_call(s: Suite, call: tinker.Call) -> tinker.ToolResult needs { std.sys.Process } fails { tinker.Error } {
+    if call.name != "suite_dispatch" { fail .InvalidInput }
+    let .Ok(args) = try std.json.decode<DispatchArgs>(call.arguments) else {
+        return tinker.ToolResult { text: "Invalid dispatch date.", failed: true }
+    }
+    let .Ok(text) = try dispatch_scan(s, args.date, true) else {
+        return tinker.ToolResult { text: "No complete dispatch report. Check access and refresh.", failed: true }
+    }
+    tinker.ToolResult { text }
+}

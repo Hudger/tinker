@@ -3,6 +3,7 @@ namespace tinker_cli
 priv const HELP: str = """
 Tinker | agent harness
   tinker model
+  tinker dispatch YYYY-MM-DD [--json]
   tinker rounds [--json] | rounds receipt VERSION SELECTION
   tinker rounds watch SECONDS   (60–3600, read-only, prints changed briefings)
   tinker rounds prepare SESSION
@@ -25,6 +26,8 @@ TINKER_HOME: private checkpoint directory; TINKER_ENGINE: absolute path to sandb
 Optional: TINKER_FILES (dedicated directory), TINKER_WRITE=1, TINKER_ORIGIN (one fetch origin),
 HUDGER_AGENT_TOKEN (read-only by default), TINKER_HUDGER_WRITES=1. Mutations require approval.
 TINKER_SUITE=1: restricted suite_brief; requires HUDGER_AGENT_TOKEN and IRONBARK_AGENT_TOKEN.
+TINKER_SUITE=1 TINKER_DISPATCH=1: restricted read-only suite_dispatch; cannot mix rounds or writes.
+dispatch needs Hudger Field operations + Crew fit and Ironbark Field desk only grants.
 Add TINKER_ROUNDS=1 for a full-desk scan. Reports and receipts need no model.
 Rounds prepare uses the provider and pauses before staging. Use persistent SESSION approve KEY.
 With TINKER_HUDGER_WRITES=1, suite proposal staging requires approval and owner review in Hudger.
@@ -140,6 +143,7 @@ priv fn suite_config() -> tinker.native.Suite needs { std.sys.Env } {
         ironbark: tinker.native.Endpoint { url: env("IRONBARK_MCP_URL", "https://ironbark.hudger.com/api/mcp"), key: env("IRONBARK_AGENT_TOKEN", "") },
         writes: env("TINKER_HUDGER_WRITES", "") == "1",
         rounds: env("TINKER_ROUNDS", "") == "1",
+        dispatch: env("TINKER_DISPATCH", "") == "1",
     }
 }
 
@@ -153,6 +157,13 @@ priv fn run(input: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
     if args.len() == 1 && args[0] == "model" {
         let selected = selected_model(env("TINKER_URL", ""))?
         std.sys.Stdio.write_out("${std.json.encode(profile(selected))}\n")?
+        return
+    }
+    if args[0] == "dispatch" {
+        if args.len() < 2 || args.len() > 3 || (args.len() == 3 && args[2] != "--json") { fail tinker.Error.InvalidInput }
+        let suite = suite_config()
+        suite.dispatch = true
+        std.sys.Stdio.write_out("${suite.dispatch_report(args[1], args.len() == 3)?}\n")?
         return
     }
     if args[0] == "rounds" {
@@ -223,6 +234,7 @@ priv fn run(input: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
     let engine = env("TINKER_ENGINE", std.path.join(bin, "../sandbox/run.mjs"))
     if mode == .Full && (!std.path.is_abs(engine) || !std.sys.Fs.exists(engine)?) { fail tinker.Error.InvalidConfig }
     if env("TINKER_ROUNDS", "") == "1" && env("TINKER_SUITE", "") != "1" { fail tinker.Error.InvalidConfig }
+    if env("TINKER_DISPATCH", "") == "1" && env("TINKER_SUITE", "") != "1" { fail tinker.Error.InvalidConfig }
     if env("TINKER_SUITE", "") == "1" {
         let suite = suite_config()
         let plugin = suite.plugin()?

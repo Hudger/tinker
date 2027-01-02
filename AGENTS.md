@@ -29,6 +29,12 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
   Never publish a partial scan or stage on a changed priority. Reports,
   watch and receipt reads must work without inference. Run
   `node --test tests/rounds-watch.mjs` for the separate real-clock check.
+- [Dispatch fit](docs/cli.md#dispatch-fit) uses a different Hudger grant:
+  Field operations and Crew fit, plus Ironbark Field desk only. Keep
+  `suite_dispatch` read-only and exclusive. Recheck both snapshots and
+  omit identities, keys, versions and links from model output. Run
+  `node --test tests/dispatch.test.mjs` and the
+  [two-Worker check](docs/dispatch-benchmark.md#reproduce).
 - `target/tinker model` inspects the GPT-6 Luna / Responses defaults offline.
   Scope ambient provider keys to their exact URLs in `native/config.blood`.
   OpenRouter Chat requires an explicit `TINKER_MODEL`.
