@@ -1,0 +1,48 @@
+namespace tinker.native
+
+test "suite minimization links only exact nonempty keys and never serializes them" {
+    let key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let h = SuiteRemotePage {
+        today: "2027-01-02", version: key.clone(), total: 2, urgent: 1, next_offset: 0,
+        rows: [
+            SuiteRemoteRow { slot: 1, signal: "request_urgent", due: "2027-01-03", site_key: other.clone() },
+            SuiteRemoteRow { slot: 2, signal: "task_undated", due: "", site_key: "" },
+        ],
+    }
+    let i = SuiteRemotePage {
+        today: "2027-01-02", version: key.clone(), total: 2, urgent: 0, next_offset: 0,
+        rows: [
+            SuiteRemoteRow { slot: 8, signal: "finding_prompt", due: "", site_key: other.clone() },
+            SuiteRemoteRow { slot: 9, signal: "finding_routine", due: "", site_key: "" },
+        ],
+    }
+    let output = std.json.encode(suite_minimize(h, i)?)
+    assert output.contains(r#""links":[{"hudger_slot":1,"ironbark_slot":8}]"#)
+    assert !output.contains("site_key")
+    assert !output.contains(other)
+}
+
+test "suite rejects malformed remote signal version date and site key" {
+    let version = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let page = SuiteRemotePage {
+        today: "2027-01-02", version: version.clone(), total: 1, urgent: 0, next_offset: 0,
+        rows: [SuiteRemoteRow { slot: 1, signal: "task_undated", due: "", site_key: "" }],
+    }
+    assert (try suite_page(page)) is .Ok(_)
+    page.rows[0].signal = "secret data"
+    assert (try suite_page(page)) is .Err(.InvalidReply)
+    page.rows[0].signal = "secret_name"
+    assert (try suite_page(page)) is .Err(.InvalidReply)
+    page.rows[0].signal = "task_undated"
+    page.rows[0].site_key = "not-a-key"
+    assert (try suite_page(page)) is .Err(.InvalidReply)
+    page.rows[0].site_key = ""
+    page.version = "BAD"
+    assert (try suite_page(page)) is .Err(.InvalidReply)
+    page.version = version
+    page.today = "tomorrow"
+    assert (try suite_page(page)) is .Err(.InvalidReply)
+    page.today = "2027-02-29"
+    assert (try suite_page(page)) is .Err(.InvalidReply)
+}

@@ -21,6 +21,10 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
   the pinned build and plan for existing checkpoints before changing it.
 - Use Hudger App's scoped agent grants. Keep endpoint keys, headers, and
   grants out of prompts, snapshots, test fixtures, and process arguments.
+- [Suite mode](docs/cli.md#restricted-suite-brief) replaces the regular
+  tool catalog. Match exact, nonempty site keys locally; never expose
+  them to the model. Keep both grants bound to the checkpoint. Test stale
+  pages, denied grants and uncertain staging with `tests/suite.test.mjs`.
 - `target/tinker model` inspects the GPT-6 Luna / Responses defaults offline.
   Scope ambient provider keys to their exact URLs in `native/config.blood`.
   OpenRouter Chat requires an explicit `TINKER_MODEL`.

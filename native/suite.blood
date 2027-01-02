@@ -1,0 +1,266 @@
+namespace tinker.native
+
+// These types deliberately separate remote rows from the model-visible rows.
+@derive(std.Json)
+priv struct SuiteRemoteRow { slot: u64, signal: str, due: str, site_key: str }
+
+@derive(std.Json)
+priv struct SuiteRemotePage {
+    today: str, version: str, total: u64, urgent: u64, next_offset: u64,
+    rows: Vec<SuiteRemoteRow>,
+}
+
+@derive(std.Json)
+priv struct SuiteRow { slot: u64, signal: str, due: str }
+
+@derive(std.Json)
+priv struct SuitePage {
+    today: str, version: str, total: u64, urgent: u64, next_offset: u64,
+    rows: Vec<SuiteRow>,
+}
+
+@derive(Copy, std.Json)
+priv struct SuiteLink { hudger_slot: u64, ironbark_slot: u64 }
+
+@derive(std.Json)
+priv struct SuiteBrief { hudger: SuitePage, ironbark: SuitePage, links: Vec<SuiteLink> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SuiteArgs {
+    hudger_offset: u64 = 0, hudger_version: str = "",
+    ironbark_offset: u64 = 0, ironbark_version: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SuiteProposal { version: str, selection: str }
+
+@derive(Copy, std.Json)
+priv struct SuiteQueued { queued: u64 }
+
+pub struct Suite { hudger: Endpoint, ironbark: Endpoint, writes: bool = false }
+
+priv fn suite_url(url: str, production: str) -> bool {
+    if url == production { return true }
+    let prefix = "http://127.0.0.1:"
+    let suffix = "/api/mcp"
+    if !url.starts_with(prefix) || !url.ends_with(suffix) || url.len() <= prefix.len() + suffix.len() { return false }
+    let port = url[prefix.len()..url.len() - suffix.len()]
+    for i in 0..port.len() { if port.byte(i) < '0' || port.byte(i) > '9' { return false } }
+    let n = std.num.parse_u64(port) catch { std.Malformed { .. } | std.Overflow => return false }
+    n > 0 && n <= 65535 && std.text.show(n) == port
+}
+
+pub fn Suite.validate(s: Suite) fails { tinker.Error } {
+    if s.hudger.key.is_empty() || s.ironbark.key.is_empty() || s.hudger.key == s.ironbark.key ||
+        s.hudger.url == s.ironbark.url ||
+        !suite_url(s.hudger.url, "https://app.hudger.com/api/mcp") ||
+        !suite_url(s.ironbark.url, "https://ironbark.hudger.com/api/mcp") { fail .InvalidConfig }
+}
+
+pub fn Suite.plugin(s: Suite) -> tinker.Plugin fails { tinker.Error } {
+    s.validate()?
+    let tools: Vec<tinker.Tool> = [tinker.Tool {
+        name: "suite_brief", description: "Read operational signals, not notes. Links identify slots on the same verified property revision, not necessarily the same work. Start with {}. To compare later pages pass the two first-page versions and the desired next_offset for each desk. Zero means first page, next_offset zero means no more.",
+        schema: r#"{"type":"object","properties":{"hudger_offset":{"type":"integer","minimum":0},"hudger_version":{"type":"string"},"ironbark_offset":{"type":"integer","minimum":0},"ironbark_version":{"type":"string"}},"additionalProperties":false}"#, approval: false,
+    }]
+    if s.writes {
+        tools.push(tinker.Tool {
+            name: "propose_agent_work", description: "Stage selected Hudger desk slots for owner review in the app; does not apply them.",
+            schema: r#"{"type":"object","properties":{"version":{"type":"string","pattern":"^[0-9a-f]{64}$"},"selection":{"type":"string","description":"One to five comma-separated absolute slot numbers"}},"required":["version","selection"],"additionalProperties":false}"#,
+            approval: true,
+        })
+    }
+    tinker.Plugin { name: "suite", tools }
+}
+
+priv fn suite_selection(value: str) -> u64 fails { tinker.Error } {
+    if value.is_empty() || value.len() > 104 { fail .InvalidInput }
+    let parts = value.split(",")
+    if parts.is_empty() || parts.len() > 5 { fail .InvalidInput }
+    let slots: Vec<u64> = []
+    for part in parts {
+        if part.is_empty() { fail .InvalidInput }
+        for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { fail .InvalidInput } }
+        let slot = std.num.parse_u64(part) catch { std.Malformed { .. } | std.Overflow => fail .InvalidInput }
+        if slot == 0 || slot > 9007199254740991 || std.text.show(slot) != part || slots.contains(slot) { fail .InvalidInput }
+        slots.push(slot)
+    }
+    slots.len()
+}
+
+priv fn suite_grant(endpoint: Endpoint) -> Grant {
+    Grant { endpoint: Endpoint { url: endpoint.url.clone(), key: endpoint.key.clone() } }
+}
+
+priv fn suite_can_stage(endpoint: Endpoint) -> bool needs { std.sys.Process } fails { tinker.Error } {
+    let value = rpc(suite_grant(endpoint), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#)?
+    let catalog = std.json.decode<Catalog>(value.encode()) catch { std.json.Bad => fail .InvalidReply }
+    for tool in catalog.tools { if tool.name == "propose_agent_work" { return true } }
+    false
+}
+
+priv fn suite_stage(endpoint: Endpoint, proposal: SuiteProposal, count: u64) -> tinker.ToolResult
+    needs { std.sys.Process } fails { tinker.Error } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_u64("id", 1)
+    w.field_str("method", "tools/call")
+    w.key("params")
+    w.begin_object()
+    w.field_str("name", "propose_agent_work")
+    w.key("arguments")
+    w.begin_object()
+    w.field_str("version", proposal.version)
+    w.field_str("selection", proposal.selection)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    let result = rpc(suite_grant(endpoint), w.finish()) catch {
+        tinker.Error.Unauthorized | tinker.Error.Rejected => return tinker.ToolResult { text: "Suite staging rejected.", failed: true },
+        _ => ?,
+    }
+    let content = std.json.decode<Content>(result.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if content.isError { return tinker.ToolResult { text: "Suite staging rejected.", failed: true } }
+    let .Some(data) = content.structuredContent else { fail .InvalidReply }
+    let queued = std.json.decode<SuiteQueued>(data.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if queued.queued != count { fail .InvalidReply }
+    tinker.ToolResult { text: std.json.encode(queued) }
+}
+
+priv fn suite_remote(endpoint: Endpoint, name: str, offset: u64 = 0, version: str = "") -> SuiteRemotePage needs { std.sys.Process } fails { tinker.Error } {
+    let args = if version.is_empty() { "{}" } else { "{\"offset\":$offset,\"version\":${std.json.encode(version)}}" }
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(name)},\"arguments\":$args}}"
+    let value = rpc(suite_grant(endpoint), body)?
+    let content = std.json.decode<Content>(value.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if content.isError { fail .Rejected }
+    let .Some(data) = content.structuredContent else { fail .InvalidReply }
+    let page = std.json.decode<SuiteRemotePage>(data.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if !version.is_empty() && page.version != version { fail .Rejected }
+    if page.total > 9007199254740991 || page.total < offset || page.urgent > page.total { fail .InvalidReply }
+    let more = page.total - offset > 24
+    let count = if more { 24 } else { page.total - offset }
+    let next = if more { offset + 24 } else { 0 }
+    if page.rows.len() != count || page.next_offset != next { fail .InvalidReply }
+    for i in 0..count {
+        if page.rows[i].slot != offset + i + 1 { fail .InvalidReply }
+    }
+    page
+}
+
+pub layer SuiteTools(s: Suite): tinker.Extensions needs { tinker.Extensions, std.sys.Process } {
+    fn invoke(job: tinker.Invocation) -> tinker.ToolResult fails { tinker.Error } {
+        if job.plugin != "suite" { return tinker.Extensions.invoke(job)? }
+        if job.call.name == "propose_agent_work" {
+            if !s.writes { fail .Unauthorized }
+            let proposal = std.json.decode<SuiteProposal>(job.call.arguments) catch {
+                std.json.Bad => return tinker.ToolResult { text: "Invalid suite proposal.", failed: true },
+            }
+            if !suite_hex(proposal.version) { return tinker.ToolResult { text: "Invalid suite proposal.", failed: true } }
+            let count = suite_selection(proposal.selection) catch {
+                tinker.Error.InvalidInput => return tinker.ToolResult { text: "Invalid suite proposal.", failed: true },
+                _ => ?,
+            }
+            s.validate()?
+            let allowed = suite_can_stage(s.hudger) catch {
+                tinker.Error.Unauthorized | tinker.Error.Rejected => return tinker.ToolResult { text: "Suite staging access denied.", failed: true },
+                tinker.Error.InvalidConfig | tinker.Error.InvalidInput | tinker.Error.InvalidReply | tinker.Error.Limit |
+                tinker.Error.Transport | tinker.Error.Timeout | tinker.Error.RateLimited | tinker.Error.Unavailable =>
+                    return tinker.ToolResult { text: "Suite staging check failed.", failed: true },
+                _ => ?,
+            }
+            if !allowed { return tinker.ToolResult { text: "Suite staging access denied.", failed: true } }
+            let page = suite_remote(s.hudger, "get_agent_desk") catch {
+                tinker.Error.Unauthorized | tinker.Error.Rejected => return tinker.ToolResult { text: "Suite staging access denied.", failed: true },
+                tinker.Error.InvalidConfig | tinker.Error.InvalidInput | tinker.Error.InvalidReply | tinker.Error.Limit |
+                tinker.Error.Transport | tinker.Error.Timeout | tinker.Error.RateLimited | tinker.Error.Unavailable =>
+                    return tinker.ToolResult { text: "Suite staging check failed.", failed: true },
+                _ => ?,
+            }
+            let checked = suite_page(page) catch {
+                tinker.Error.InvalidReply => return tinker.ToolResult { text: "Suite staging check failed.", failed: true },
+                _ => ?,
+            }
+            if checked.version != proposal.version { return tinker.ToolResult { text: "Suite desk version changed.", failed: true } }
+            return suite_stage(s.hudger, proposal, count)?
+        }
+        if job.call.name != "suite_brief" { fail .InvalidInput }
+        let args = std.json.decode<SuiteArgs>(job.call.arguments) catch { std.json.Bad => fail .InvalidInput }
+        if args.hudger_offset % 24 != 0 || args.ironbark_offset % 24 != 0 ||
+            ((args.hudger_offset != 0 || args.ironbark_offset != 0 || !args.hudger_version.is_empty() ||
+                !args.ironbark_version.is_empty()) && (!suite_hex(args.hudger_version) || !suite_hex(args.ironbark_version))) {
+            return tinker.ToolResult { text: "Use both versions and offsets in multiples of 24.", failed: true }
+        }
+        s.validate()?
+        let h = suite_remote(s.hudger, "get_agent_desk", args.hudger_offset, args.hudger_version) catch {
+            tinker.Error.Unauthorized | tinker.Error.Rejected => return tinker.ToolResult { text: "Suite access denied.", failed: true },
+            _ => ?,
+        }
+        let i = suite_remote(s.ironbark, "get_field_desk", args.ironbark_offset, args.ironbark_version) catch {
+            tinker.Error.Unauthorized | tinker.Error.Rejected => return tinker.ToolResult { text: "Suite access denied.", failed: true },
+            _ => ?,
+        }
+        tinker.ToolResult { text: std.json.encode(suite_minimize(h, i)?) }
+    }
+    ..
+}
+
+priv fn suite_hex(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn suite_date(value: str) -> bool {
+    if value.len() != 10 || value.starts_with("0000") { return false }
+    let _ = std.time.parse_date(value) catch { std.Malformed => return false }
+    true
+}
+
+priv fn suite_signal(value: str) -> bool {
+    // Never let a server add arbitrary model-visible text by disguising
+    // a label, note or instruction as a well-formed signal code.
+    match value {
+        "ironbark_follow_up" | "task_overdue" | "task_undated" | "deal_lead" | "deal_qualified" |
+        "deal_estimate" | "deal_proposal" | "request_new" | "request_urgent" | "request_overdue" |
+        "visit_overdue" | "visit_unplanned" | "estimate_accepted" | "invoice_overdue" | "tree_blocked" |
+        "finding_urgent" | "finding_prompt" | "finding_routine" | "handoff_unconfirmed" |
+        "follow_up_overdue" | "follow_up_today" => true,
+        _ => false,
+    }
+}
+
+priv fn suite_page(page: SuiteRemotePage) -> SuitePage fails { tinker.Error } {
+    if !suite_date(page.today) || !suite_hex(page.version) || page.rows.len() > 24 { fail .InvalidReply }
+    let rows: Vec<SuiteRow> = []
+    for row in page.rows {
+        if !suite_signal(row.signal) || (!row.due.is_empty() && !suite_date(row.due)) ||
+            (!row.site_key.is_empty() && !suite_hex(row.site_key)) { fail .InvalidReply }
+        rows.push(SuiteRow { slot: row.slot, signal: row.signal.clone(), due: row.due.clone() })
+    }
+    SuitePage {
+        today: page.today.clone(), version: page.version.clone(), total: page.total,
+        urgent: page.urgent, next_offset: page.next_offset, rows,
+    }
+}
+
+priv fn suite_minimize(hudger: SuiteRemotePage, ironbark: SuiteRemotePage) -> SuiteBrief fails { tinker.Error } {
+    if hudger.today != ironbark.today { fail .InvalidReply }
+    let h = suite_page(hudger)?
+    let i = suite_page(ironbark)?
+    let links: Vec<SuiteLink> = []
+    for a in hudger.rows {
+        if a.site_key.is_empty() { continue }
+        for b in ironbark.rows {
+            if a.site_key == b.site_key {
+                links.push(SuiteLink { hudger_slot: a.slot, ironbark_slot: b.slot })
+            }
+        }
+    }
+    SuiteBrief { hudger: h, ironbark: i, links }
+}

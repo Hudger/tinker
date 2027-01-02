@@ -95,6 +95,16 @@ Automatic calls in one script can reuse one Node process. Each step still restor
 
 Use a dedicated private files directory controlled exclusively by the host, separate from the executable, runtime, credentials, and checkpoint directory. Do not let other processes swap directories or links under it during a run. Tool outputs may be sent to the model. Only grant data the provider is allowed to see. Set `TINKER_ENGINE` to an absolute, trusted `sandbox/run.mjs` when relocating the binary; otherwise the CLI looks one directory above the binary directory.
 
+### Restricted suite brief
+
+Set `TINKER_SUITE=1`, `HUDGER_AGENT_TOKEN` (24-hour **Agent desk only** grant) and `IRONBARK_AGENT_TOKEN` (24-hour **Field desk only** grant) to use `suite_brief`. Start with `{}`. It calls both authenticated desks, validates their structured replies, and sends the model only minimized rows and matching slot links. A match means the same workspace, property and revision, not the same task. Site keys and raw MCP replies are not included. The regular file, network, Hudger and installed-plugin tools are not exposed in suite mode.
+
+For another comparison, supply both `hudger_version` and `ironbark_version` from the first results, then use the respective `next_offset` as `hudger_offset` or `ironbark_offset` (24-row pages). Omitted offsets mean first page. Zero in a response means no more rows. Restart the brief after a change. A page pair only describes matches on those two pages.
+
+With `TINKER_HUDGER_WRITES=1` as well, the suite additionally exposes `propose_agent_work` for staging only. It accepts the Hudger page's 64-character lowercase hexadecimal `version` and a comma-separated `selection` of one to five distinct, canonical, one-based absolute slots (for example `"1,3"`; maximum slot 9007199254740991). Tinker pauses for human approval before dispatch. After approval it checks the live Hudger grant and desk version, then asks Hudger to stage the selection; Hudger must revalidate both atomically when staging. The model receives only `{ "queued": number }`. The owner reviews staged proposals in the Hudger app: suite mode cannot apply them. A rejected or stale proposal does not stage work; an interrupted or malformed staging response is uncertain and must be reconciled rather than replayed.
+
+By default the MCP destinations are `https://app.hudger.com/api/mcp` and `https://ironbark.hudger.com/api/mcp`. `HUDGER_MCP_URL` and `IRONBARK_MCP_URL` may instead each specify a distinct `http://127.0.0.1:PORT/api/mcp` for local fixtures. Other destinations and redirects are rejected. Credentials are read from the environment, not passed as process arguments or put in the model prompt. The persistent definition is bound to both endpoints and grants; changing either requires a new session. As with other Tinker sessions, protect the checkpoint directory because it contains the conversation and minimized results.
+
 ## Stop, approve, recover
 
 A persistent run returns the answer or a JSON status. At an approval pause, review the exact `tool` and `arguments`. Set `KEY` to the returned `key`, not the model’s call ID. Choose the operation that matches the current state:

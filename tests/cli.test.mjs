@@ -206,6 +206,17 @@ test('revoked MCP cannot approve; offline deny and cancel still commit without d
   assert.equal(models, 1)
 })
 
+test('invalid suite destinations fail closed before model or MCP dispatch', async t => {
+  let requests = 0
+  const {env, cli, origin} = await fixture(t, () => { requests++; return {} })
+  Object.assign(env, {
+    TINKER_SUITE: '1', HUDGER_AGENT_TOKEN: 'fixture-grant', HUDGER_MCP_URL: origin + '/mcp',
+    IRONBARK_AGENT_TOKEN: 'other-fixture-grant', IRONBARK_MCP_URL: origin + '/mcp'
+  })
+  await assert.rejects(cli('agent', 'brief'), /InvalidConfig/)
+  assert.equal(requests, 0)
+})
+
 test('missing parent and missing delete target return failed tool results, not uncertain effects', async t => {
   const {cli} = await fixture(t, (_, body) => {
     if (body.messages.at(-1).role === 'tool') return answer(body.messages.at(-1).content)
