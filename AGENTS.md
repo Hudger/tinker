@@ -35,6 +35,11 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
   omit identities, keys, versions and links from model output. Run
   `node --test tests/dispatch.test.mjs` and the
   [two-Worker check](docs/dispatch-benchmark.md#reproduce).
+- [Measured estimates](docs/cli.md#measured-estimate) use an inventory
+  reader and a single-draft Hudger preparation token. Bind both targets
+  and grants to approvals. Keep prices, IDs and proofs out of model tools.
+  Recheck on resume. Run `node --test tests/estimate.test.mjs` and the
+  [estimate benchmark](docs/estimate-benchmark.md#reproduce).
 - `target/tinker model` inspects the GPT-6 Luna / Responses defaults offline.
   Scope ambient provider keys to their exact URLs in `native/config.blood`.
   OpenRouter Chat requires an explicit `TINKER_MODEL`.
