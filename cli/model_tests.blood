@@ -17,3 +17,36 @@ test "default endpoint is OpenAI Responses and ambient keys stay on the exact Op
         assert selected_model("https://gateway.test/v1/chat/completions/?deployment=custom")?.protocol == .Chat
     }
 }
+
+test "Ember defaults to Chat with an 8192 reasoning budget and no invented limits" {
+    assert tinker.EMBER == "meta/muse-ember-1.1"
+    assert tinker.Model.ember() == tinker.Model {
+        protocol: .Chat, name: "meta/muse-ember-1.1", max_tokens: 8192,
+    }
+    assert tinker.Model.ember().limits().is_none()
+}
+
+test "ambient OpenRouter key stays on the exact OpenRouter Chat route" {
+    let vars = std.sys.EnvMap.empty().set("OPENROUTER_API_KEY", "sentinel")?.set("TINKER_MODEL", "meta/muse-ember-1.1")?
+    provide { std.sys.Env.Fixed(move vars) } {
+        let model = selected_model(tinker.native.OPENROUTER_CHAT)?
+        assert model.protocol == .Chat && model.name == tinker.EMBER
+        let endpoint = endpoint_for(model.protocol, tinker.native.OPENROUTER_CHAT)?
+        assert endpoint.url == "https://openrouter.ai/api/v1/chat/completions"
+        assert endpoint.key == "sentinel"
+        assert tinker.native.Endpoint.openrouter("key").url == endpoint.url
+        assert tinker.native.Endpoint.openrouter("key").key == "key"
+        assert tinker.native.Endpoint.openrouter("key").headers.is_empty()
+        assert endpoint_for(.Chat, "https://openrouter.ai.example.org/api/v1/chat/completions")?.key.is_empty()
+        assert endpoint_for(.Chat, "https://gateway.test/v1/chat/completions")?.key.is_empty()
+        assert endpoint_for(.Chat, "https://openrouter.ai/api/v1/chat/completions/")?.key.is_empty()
+        assert (try endpoint_for(.Chat, "https://api.openai.com/v1/chat/completions")) is .Err(.InvalidConfig)
+    }
+}
+
+test "TINKER_API_KEY takes precedence over the scoped OpenRouter key" {
+    let vars = std.sys.EnvMap.empty().set("OPENROUTER_API_KEY", "sentinel")?.set("TINKER_API_KEY", "explicit")?
+    provide { std.sys.Env.Fixed(move vars) } {
+        assert endpoint_for(.Chat, tinker.native.OPENROUTER_CHAT)?.key == "explicit"
+    }
+}

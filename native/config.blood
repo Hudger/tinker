@@ -2,6 +2,7 @@ namespace tinker.native
 
 pub const OPENAI_RESPONSES: str = "https://api.openai.com/v1/responses"
 pub const OPENAI_CHAT: str = "https://api.openai.com/v1/chat/completions"
+pub const OPENROUTER_CHAT: str = "https://openrouter.ai/api/v1/chat/completions"
 
 @derive(std.Json)
 pub struct Header { name: str, value: str }
@@ -18,4 +19,8 @@ pub struct Endpoint {
 
 pub fn Endpoint.openai(key: str) -> Endpoint {
     Endpoint { url: OPENAI_RESPONSES, key: key.clone() }
+}
+
+pub fn Endpoint.openrouter(key: str) -> Endpoint {
+    Endpoint { url: OPENROUTER_CHAT, key: key.clone() }
 }

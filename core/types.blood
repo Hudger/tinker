@@ -11,6 +11,7 @@ pub enum Error {
 pub enum Protocol { Chat, Responses, Messages }
 
 pub const LUNA: str = "gpt-6-luna"
+pub const EMBER: str = "meta/muse-ember-1.1"
 
 /// Provider token limits per request, not cumulative session usage.
 @derive(Copy, std.Eq, std.Json)
@@ -33,6 +34,12 @@ pub struct Model {
 
 pub fn Model.luna() -> Model {
     Model { protocol: .Responses, name: LUNA, max_tokens: LUNA_LIMITS.max_output_tokens }
+}
+
+/// Reasoning tokens consume Ember's output budget, so 8192 gives headroom.
+/// No limits() entry: the input limit is unverified.
+pub fn Model.ember() -> Model {
+    Model { protocol: .Chat, name: EMBER, max_tokens: 8192 }
 }
 
 pub fn Model.limits(m: Model) -> Option<TokenLimits> {

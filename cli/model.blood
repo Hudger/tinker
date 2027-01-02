@@ -35,9 +35,10 @@ priv fn endpoint_for(protocol: tinker.Protocol, configured: str) -> tinker.nativ
             .Messages => fail .InvalidConfig,
         }
     }
-    // Never forward the ambient OpenAI credential to a compatible gateway.
+    // Never forward ambient provider credentials to a compatible gateway.
     let openai = url == tinker.native.OPENAI_RESPONSES || url == tinker.native.OPENAI_CHAT
-    let key = std.sys.Env.var("TINKER_API_KEY") ?? if openai { env("OPENAI_API_KEY", "") } else { "" }
+    let openrouter = url == tinker.native.OPENROUTER_CHAT
+    let key = std.sys.Env.var("TINKER_API_KEY") ?? if openai { env("OPENAI_API_KEY", "") } else if openrouter { env("OPENROUTER_API_KEY", "") } else { "" }
     if openai && key.is_empty() { fail .InvalidConfig }
     let headers = std.json.decode<Vec<tinker.native.Header>>(env("TINKER_HEADERS", "[]")) catch {
         std.json.Bad => fail .InvalidConfig,
