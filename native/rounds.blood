@@ -1,0 +1,235 @@
+namespace tinker.native
+
+// Morning rounds joins every row locally. The report is bounded independently
+// of portfolio size: never send the model an inventory or a cross product.
+@derive(std.Json)
+priv struct Priority {
+    slot: u64, signal: str, due: str,
+    field_slot: u64, field_signal: str, field_count: u64,
+}
+
+@derive(std.Json)
+priv struct Rounds {
+    today: str, hudger_version: str, ironbark_version: str,
+    office: u64, field: u64, urgent_office: u64, urgent_field: u64,
+    matched_office: u64 = 0, matched_field: u64 = 0, unmatched_field: u64 = 0,
+    priorities: Vec<Priority> = [], exceptions: Vec<SuiteRow> = [],
+}
+
+@derive(Copy, std.Json)
+priv struct ReviewCounts {
+    queued: u64, pending: u64, approved: u64, dismissed: u64, stale: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RoundsPick { version: str, ironbark_version: str, selection: str }
+
+priv fn field_urgent(code: str) -> bool {
+    code == "finding_urgent" || code == "follow_up_overdue" || code == "follow_up_today"
+}
+
+priv fn office_urgent(code: str) -> bool {
+    code == "request_urgent" || code == "task_overdue" || code == "visit_overdue" || code == "tree_blocked"
+}
+
+// The two desks have different signal vocabularies. Never display an unknown
+// code as a trusted description, even if it is valid on the other desk.
+priv fn validate_round_page(page: SuiteRemotePage, field: bool) fails { tinker.Error } {
+    let _ = suite_page(page)?
+    for row in page.rows {
+        let code = row.signal
+        let from_field = field_urgent(code) || code == "finding_prompt" || code == "finding_routine" || code == "handoff_unconfirmed"
+        if from_field != field { fail .InvalidReply }
+    }
+}
+
+priv fn scan_desk(endpoint: Endpoint, tool: str) -> SuiteRemotePage needs { std.sys.Process } fails { tinker.Error } {
+    let data = suite_remote(endpoint, tool)?
+    let field = tool == "get_field_desk"
+    validate_round_page(data, field)?
+    // Bound network work to 100 data pages per service; never truncate a report.
+    if data.total > 2400 { fail .Limit }
+    while data.next_offset != 0 {
+        let page = suite_remote(endpoint, tool, data.next_offset, data.version)?
+        validate_round_page(page, field)?
+        if page.total != data.total || page.today != data.today || page.urgent != data.urgent { fail .InvalidReply }
+        for row in page.rows { data.rows.push(row.clone()) }
+        data.next_offset = page.next_offset
+    }
+    data
+}
+
+priv fn check_round_head(endpoint: Endpoint, name: str, data: SuiteRemotePage) needs { std.sys.Process } fails { tinker.Error } {
+    let head = suite_remote(endpoint, name, 0, data.version)?
+    if head.today != data.today || head.total != data.total || head.urgent != data.urgent { fail .Rejected }
+    for i in 0..head.rows.len() {
+        let a = head.rows[i]
+        let b = data.rows[i]
+        if a.signal != b.signal || a.site_key != b.site_key || a.due != b.due { fail .Rejected }
+    }
+}
+
+priv fn joined_rounds(h: SuiteRemotePage, i: SuiteRemotePage) -> Rounds fails { tinker.Error } {
+    if h.today != i.today { fail .Rejected }
+    let report = Rounds {
+        today: h.today.clone(), hudger_version: h.version.clone(), ironbark_version: i.version.clone(),
+        office: h.total, field: i.total, urgent_office: h.urgent, urgent_field: i.urgent,
+    }
+    let sites = Map.new<str, u64>()
+    let first = Map.new<str, u64>()
+    let counts = Map.new<str, u64>()
+    for row in h.rows {
+        if !row.site_key.is_empty() { sites.insert(row.site_key.clone(), row.slot) }
+    }
+    for r in i.rows {
+        if r.site_key.is_empty() || sites.lookup(r.site_key).is_none() {
+            report.unmatched_field += 1
+            if report.exceptions.len() < 5 {
+                report.exceptions.push(SuiteRow { slot: r.slot, signal: r.signal.clone(), due: r.due.clone() })
+            }
+            continue
+        }
+        report.matched_field += 1
+        let count = counts.lookup(r.site_key) ?? 0
+        counts.insert(r.site_key.clone(), count + 1)
+        // Ironbark returns urgent findings and due visits first.
+        if count == 0 { first.insert(r.site_key.clone(), r.slot) }
+    }
+    // Retain desk order within each priority tier. A matched field row
+    // adds context to a candidate, never evidence that it is the same job.
+    for tier in 0..5 {
+        for r in h.rows {
+            let slot = first.lookup(r.site_key) ?? 0
+            if tier == 0 && slot != 0 { report.matched_office += 1 }
+            if report.priorities.len() >= 5 { continue }
+            let code = if slot == 0 { "" } else { i.rows[slot-1].signal.clone() }
+            let urgent = office_urgent(r.signal)
+            let rank: u64 = if urgent && field_urgent(code) { 0 } else if urgent { 1 }
+                else if field_urgent(code) { 2 } else if slot != 0 { 3 } else { 4 }
+            if rank == tier {
+                report.priorities.push(Priority { slot: r.slot, signal: r.signal.clone(), due: r.due.clone(),
+                    field_slot: slot, field_signal: code, field_count: counts.lookup(r.site_key) ?? 0 })
+            }
+        }
+    }
+    report
+}
+
+priv fn scan_rounds(s: Suite) -> Rounds needs { std.sys.Process } fails { tinker.Error } {
+    s.validate()?
+    let h = scan_desk(s.hudger, "get_agent_desk")?
+    let i = scan_desk(s.ironbark, "get_field_desk")?
+    let report = joined_rounds(h, i)?
+    // These reads bracket the scan; they are not a distributed transaction.
+    check_round_head(s.hudger, "get_agent_desk", h)?
+    check_round_head(s.ironbark, "get_field_desk", i)?
+    report
+}
+
+priv fn signal_link(endpoint: Endpoint, path: str, version: str, slot: u64) -> str {
+    let base = endpoint.url[0..endpoint.url.len()-"/api/mcp".len()]
+    let offset = (slot - 1) / 24 * 24
+    "${base}${path}?offset=${offset}&version=${version}#signal-${slot}"
+}
+
+pub fn Suite.report(s: Suite, json: bool) -> str needs { std.sys.Process } fails { tinker.Error } {
+    let r = scan_rounds(s)?
+    if json { return std.json.encode(r) }
+    let note = "Morning rounds · ${r.today} (Denver)\nHudger: ${r.office} open signals, ${r.urgent_office} urgent. Ironbark: ${r.field} field signals, ${r.urgent_field} urgent.\n"
+    note.push("${r.matched_office} office and ${r.matched_field} field signals share current sites. A shared site does not imply the same job.\n")
+    if !r.priorities.is_empty() { note.push("\nOffice priorities\n") }
+    for row in r.priorities {
+        let what = row.signal.replace("_", " ")
+        let due = if row.due.is_empty() { "" } else { " · due ${row.due}" }
+        note.push("  ${row.slot}. ${what}${due}\n     ${signal_link(s.hudger, "/desk", r.hudger_version, row.slot)}\n")
+        if row.field_slot != 0 {
+            let signal = row.field_signal.replace("_", " ")
+            note.push("     Same site: ${row.field_count} field signals, starting with ${signal}\n     ${signal_link(s.ironbark, "/field-desk", r.ironbark_version, row.field_slot)}\n")
+        }
+    }
+    if r.unmatched_field != 0 {
+        note.push("\nField signals without a matching office signal: ${r.unmatched_field}. Check the site before creating work.\n")
+        for row in r.exceptions {
+            let what = row.signal.replace("_", " ")
+            note.push("  ${row.slot}. ${what}\n     ${signal_link(s.ironbark, "/field-desk", r.ironbark_version, row.slot)}\n")
+        }
+    }
+    note.push("\nUp to five priorities and five exceptions shown. No work was staged.")
+    note
+}
+
+pub fn Suite.receipt(s: Suite, version: str, selection: str) -> str needs { std.sys.Process } fails { tinker.Error } {
+    s.validate()?
+    if !suite_hex(version) { fail .InvalidInput }
+    let count = suite_selection(selection)?
+    let args = std.json.encode(SuiteProposal { version: version.clone(), selection: selection.clone() })
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"get_agent_work_status\",\"arguments\":$args}}"
+    let value = rpc(suite_grant(s.hudger), body)?
+    let content = std.json.decode<Content>(value.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if content.isError { fail .Rejected }
+    let .Some(data) = content.structuredContent else { fail .InvalidReply }
+    let r = std.json.decode<ReviewCounts>(data.encode()) catch { std.json.Bad => fail .InvalidReply }
+    if r.queued != count || r.pending > count || r.approved > count || r.dismissed > count || r.stale > count ||
+        r.pending + r.approved + r.dismissed + r.stale != count { fail .InvalidReply }
+    std.json.encode(r)
+}
+
+priv fn rounds_tools(writes: bool) -> Vec<tinker.Tool> {
+    let tools = [tinker.Tool {
+        name: "suite_rounds", description: "Scan both full desks and return counts, up to five office priorities with same-site field evidence, and up to five field exceptions. A site match does not prove it is the same job. Unmatched signals require manual investigation.",
+        schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#, approval: false,
+    }, tinker.Tool {
+        name: "get_agent_work_status", description: "With receipt consent, fetch decision counts for this grant's exact prior proposal using the original Hudger version and ordered selection. Approval is not completion.",
+        schema: r#"{"type":"object","properties":{"version":{"type":"string"},"selection":{"type":"string"}},"required":["version","selection"],"additionalProperties":false}"#, approval: false,
+    }]
+    if writes {
+        tools.push(tinker.Tool {
+            name: "propose_agent_work", description: "Stage only priority slots for owner review. Copy hudger_version into version, copy ironbark_version and supply one to five comma-separated Hudger slots. Never use field slots.",
+            schema: r#"{"type":"object","properties":{"version":{"type":"string"},"ironbark_version":{"type":"string"},"selection":{"type":"string"}},"required":["version","ironbark_version","selection"],"additionalProperties":false}"#, approval: true,
+        })
+    }
+    tools
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RoundsEmpty {}
+
+priv fn rounds_stage(s: Suite, pick: RoundsPick) -> tinker.ToolResult needs { std.sys.Process } fails { tinker.Error } {
+    let rejected = tinker.ToolResult { text: "Staging check failed. No request sent. Recheck both desks and permission.", failed: true }
+    if !s.writes || !suite_hex(pick.version) || !suite_hex(pick.ironbark_version) { return rejected }
+    let .Ok(count) = try suite_selection(pick.selection) else { return rejected }
+    s.validate()?
+    let .Ok(true) = try suite_can_stage(s.hudger) else { return rejected }
+    let .Ok(report) = try scan_rounds(s) else { return rejected }
+    if pick.version != report.hudger_version || pick.ironbark_version != report.ironbark_version { return rejected }
+    for part in pick.selection.split(",") {
+        let found = false
+        for row in report.priorities {
+            if "${row.slot}" == part { found = true }
+        }
+        if !found { return rejected }
+    }
+    // Only the office mutation crosses the uncertainty boundary. Transport
+    // failure here must enter normal Tinker resolution, not a generic denial.
+    suite_stage(s.hudger, SuiteProposal { version: pick.version.clone(), selection: pick.selection.clone() }, count)?
+}
+
+priv fn rounds_call(s: Suite, call: tinker.Call) -> tinker.ToolResult needs { std.sys.Process } fails { tinker.Error } {
+    if call.name == "suite_rounds" {
+        let .Ok(_) = try std.json.decode<RoundsEmpty>(call.arguments) else { fail .InvalidInput }
+        let .Ok(text) = try s.report(true) else { return tinker.ToolResult { text: "No complete report. Refresh grants and restart rounds.", failed: true } }
+        return tinker.ToolResult { text }
+    }
+    if call.name == "propose_agent_work" {
+        let .Ok(pick) = try std.json.decode<RoundsPick>(call.arguments) else { return tinker.ToolResult { text: "Invalid rounds selection.", failed: true } }
+        return rounds_stage(s, pick)?
+    }
+    if call.name == "get_agent_work_status" {
+        let .Ok(p) = try std.json.decode<SuiteProposal>(call.arguments) else { fail .InvalidInput }
+        let .Ok(text) = try s.receipt(p.version, p.selection) else { return tinker.ToolResult { text: "Receipt unavailable. Check Pending and History. Do not retry the mutation.", failed: true } }
+        return tinker.ToolResult { text }
+    }
+    fail .InvalidInput
+}

@@ -25,6 +25,10 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
   tool catalog. Match exact, nonempty site keys locally; never expose
   them to the model. Keep both grants bound to the checkpoint. Test stale
   pages, denied grants and uncertain staging with `tests/suite.test.mjs`.
+- [Morning rounds](docs/cli.md#morning-rounds) scans both complete desks.
+  Never publish a partial scan or stage on a changed priority. Reports,
+  watch and receipt reads must work without inference. Run
+  `node --test tests/rounds-watch.mjs` for the separate real-clock check.
 - `target/tinker model` inspects the GPT-6 Luna / Responses defaults offline.
   Scope ambient provider keys to their exact URLs in `native/config.blood`.
   OpenRouter Chat requires an explicit `TINKER_MODEL`.

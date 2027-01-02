@@ -3,6 +3,9 @@ namespace tinker_cli
 priv const HELP: str = """
 Tinker | agent harness
   tinker model
+  tinker rounds [--json] | rounds receipt VERSION SELECTION
+  tinker rounds watch SECONDS   (60–3600, read-only, prints changed briefings)
+  tinker rounds prepare SESSION
   tinker plugins
   tinker command PLUGIN:COMMAND '{"key":"value"}'
   tinker agent "prompt"
@@ -22,6 +25,8 @@ TINKER_HOME: private checkpoint directory; TINKER_ENGINE: absolute path to sandb
 Optional: TINKER_FILES (dedicated directory), TINKER_WRITE=1, TINKER_ORIGIN (one fetch origin),
 HUDGER_AGENT_TOKEN (read-only by default), TINKER_HUDGER_WRITES=1. Mutations require approval.
 TINKER_SUITE=1: restricted suite_brief; requires HUDGER_AGENT_TOKEN and IRONBARK_AGENT_TOKEN.
+Add TINKER_ROUNDS=1 for a full-desk scan. Reports and receipts need no model.
+Rounds prepare uses the provider and pauses before staging. Use persistent SESSION approve KEY.
 With TINKER_HUDGER_WRITES=1, suite proposal staging requires approval and owner review in Hudger.
 Trusted native plugins: TINKER_PLUGINS=/private/path, TINKER_ENABLE=name,other.
 TINKER_AUTO_TOOLS=name_tool (comma-separated harmless tools only).
@@ -129,8 +134,18 @@ priv fn invoke(args: Vec<str>, p: tinker.native.Persistent, d: tinker.Definition
     show(a)?
 }
 
-priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process }
+priv fn suite_config() -> tinker.native.Suite needs { std.sys.Env } {
+    tinker.native.Suite {
+        hudger: tinker.native.Endpoint { url: env("HUDGER_MCP_URL", "https://app.hudger.com/api/mcp"), key: env("HUDGER_AGENT_TOKEN", "") },
+        ironbark: tinker.native.Endpoint { url: env("IRONBARK_MCP_URL", "https://ironbark.hudger.com/api/mcp"), key: env("IRONBARK_AGENT_TOKEN", "") },
+        writes: env("TINKER_HUDGER_WRITES", "") == "1",
+        rounds: env("TINKER_ROUNDS", "") == "1",
+    }
+}
+
+priv fn run(input: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process }
     fails { tinker.Error, std.sys.IoError } {
+    let args = input.clone()
     if args.is_empty() || args[0] == "--help" {
         std.sys.Stdio.write_out("$HELP\n")?
         return
@@ -139,6 +154,36 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
         let selected = selected_model(env("TINKER_URL", ""))?
         std.sys.Stdio.write_out("${std.json.encode(profile(selected))}\n")?
         return
+    }
+    if args[0] == "rounds" {
+        let suite = suite_config()
+        if env("TINKER_SUITE", "") != "1" || !suite.rounds { fail tinker.Error.InvalidConfig }
+        if args.len() == 1 || (args.len() == 2 && args[1] == "--json") {
+            std.sys.Stdio.write_out("${suite.report(args.len()==2)?}\n")?
+            return
+        }
+        if args.len() == 4 && args[1] == "receipt" {
+            std.sys.Stdio.write_out("${suite.receipt(args[2],args[3])?}\n")?
+            return
+        }
+        if args.len() == 3 && args[1] == "watch" {
+            let seconds = std.num.parse_u64(args[2]) catch { std.Malformed { .. } | std.Overflow => fail tinker.Error.InvalidInput }
+            if seconds < 60 || seconds > 3600 { fail tinker.Error.InvalidInput }
+            // Don't overlap slow scans. A stale read, network error or revoked
+            // grant stops the monitor instead of publishing a partial briefing.
+            let last = ""
+            loop {
+                let next = suite.report(false)?
+                if next != last {
+                    std.sys.Stdio.write_out("$next\n")?
+                    last = next
+                }
+                std.sys.Clock.sleep(std.time.millis(seconds.to_i64() * 1000))
+            }
+        }
+        if args.len() != 3 || args[1] != "prepare" || !suite.writes { fail tinker.Error.InvalidInput }
+        args = ["persistent", input[2].clone(), "prompt", "rounds",
+            "Call suite_rounds once. If there are office priorities, use propose_agent_work once for the first priority's Hudger slot only. Copy hudger_version into version and copy ironbark_version exactly. Otherwise report field exceptions. Do not retry a failed call. Report queued count only after a confirmed receipt, never claim completion."]
     }
     if args.len() == 1 && args[0] == "plugins" {
         std.sys.Stdio.write_out("${registry()?.inventory()?}\n")?
@@ -177,12 +222,9 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
     let bin = std.path.parent(executable) catch { NotFound => fail tinker.Error.InvalidConfig }
     let engine = env("TINKER_ENGINE", std.path.join(bin, "../sandbox/run.mjs"))
     if mode == .Full && (!std.path.is_abs(engine) || !std.sys.Fs.exists(engine)?) { fail tinker.Error.InvalidConfig }
+    if env("TINKER_ROUNDS", "") == "1" && env("TINKER_SUITE", "") != "1" { fail tinker.Error.InvalidConfig }
     if env("TINKER_SUITE", "") == "1" {
-        let suite = tinker.native.Suite {
-            hudger: tinker.native.Endpoint { url: env("HUDGER_MCP_URL", "https://app.hudger.com/api/mcp"), key: env("HUDGER_AGENT_TOKEN", "") },
-            ironbark: tinker.native.Endpoint { url: env("IRONBARK_MCP_URL", "https://ironbark.hudger.com/api/mcp"), key: env("IRONBARK_AGENT_TOKEN", "") },
-            writes: env("TINKER_HUDGER_WRITES", "") == "1",
-        }
+        let suite = suite_config()
         let plugin = suite.plugin()?
         let routing: Vec<str> = [endpoint.url.clone(), suite.hudger.url.clone(), suite.hudger.key.clone(), suite.ironbark.url.clone(), suite.ironbark.key.clone()]
         let route = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(routing))))
