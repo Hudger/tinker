@@ -18,19 +18,30 @@ test "default endpoint is OpenAI Responses and ambient keys stay on the exact Op
     }
 }
 
-test "Ember defaults to Chat with an 8192 reasoning budget and no invented limits" {
-    assert tinker.EMBER == "meta/muse-ember-1.1"
-    assert tinker.Model.ember() == tinker.Model {
-        protocol: .Chat, name: "meta/muse-ember-1.1", max_tokens: 8192,
+test "configurable Chat models on the OpenRouter route keep their configured budgets" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        assert (try selected_model(tinker.native.OPENROUTER_CHAT)) is .Err(.InvalidConfig)
+        assert (try endpoint_for(.Chat, tinker.native.OPENROUTER_CHAT)) is .Err(.InvalidConfig)
     }
-    assert tinker.Model.ember().limits().is_none()
+    let vars = std.sys.EnvMap.empty().set("TINKER_MODEL", "vendor/model")?.set("TINKER_MAX_TOKENS", "1234")?
+    provide { std.sys.Env.Fixed(move vars) } {
+        let model = selected_model(tinker.native.OPENROUTER_CHAT)?
+        assert model == tinker.Model { protocol: .Chat, name: "vendor/model", max_tokens: 1234 }
+        assert model.limits().is_none()
+    }
+    let other = std.sys.EnvMap.empty().set("TINKER_MODEL", "vendor/other-model")?.set("TINKER_MAX_TOKENS", "77")?
+    provide { std.sys.Env.Fixed(move other) } {
+        let model = selected_model(tinker.native.OPENROUTER_CHAT)?
+        assert model == tinker.Model { protocol: .Chat, name: "vendor/other-model", max_tokens: 77 }
+        assert model.limits().is_none()
+    }
 }
 
 test "ambient OpenRouter key stays on the exact OpenRouter Chat route" {
-    let vars = std.sys.EnvMap.empty().set("OPENROUTER_API_KEY", "sentinel")?.set("TINKER_MODEL", "meta/muse-ember-1.1")?
+    let vars = std.sys.EnvMap.empty().set("OPENROUTER_API_KEY", "sentinel")?.set("TINKER_MODEL", "vendor/model")?
     provide { std.sys.Env.Fixed(move vars) } {
         let model = selected_model(tinker.native.OPENROUTER_CHAT)?
-        assert model.protocol == .Chat && model.name == tinker.EMBER
+        assert model.protocol == .Chat && model.name == "vendor/model"
         let endpoint = endpoint_for(model.protocol, tinker.native.OPENROUTER_CHAT)?
         assert endpoint.url == "https://openrouter.ai/api/v1/chat/completions"
         assert endpoint.key == "sentinel"

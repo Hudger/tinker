@@ -16,7 +16,7 @@ priv fn selected_model(url: str) -> tinker.Model needs { std.sys.Env } fails { t
         "chat" => .Chat, "responses" => .Responses, "messages" => .Messages,
         _ => fail .InvalidConfig,
     }
-    let fallback = if protocol == .Messages { "" } else { tinker.LUNA }
+    let fallback = if protocol == .Messages || url == tinker.native.OPENROUTER_CHAT { "" } else { tinker.LUNA }
     let model = tinker.Model { protocol, name: env("TINKER_MODEL", fallback) }
     if model.limits() is .Some(limits) { model.max_tokens = limits.max_output_tokens }
     if std.sys.Env.var("TINKER_MAX_TOKENS") is .Some(value) {
@@ -39,7 +39,7 @@ priv fn endpoint_for(protocol: tinker.Protocol, configured: str) -> tinker.nativ
     let openai = url == tinker.native.OPENAI_RESPONSES || url == tinker.native.OPENAI_CHAT
     let openrouter = url == tinker.native.OPENROUTER_CHAT
     let key = std.sys.Env.var("TINKER_API_KEY") ?? if openai { env("OPENAI_API_KEY", "") } else if openrouter { env("OPENROUTER_API_KEY", "") } else { "" }
-    if openai && key.is_empty() { fail .InvalidConfig }
+    if (openai || openrouter) && key.is_empty() { fail .InvalidConfig }
     let headers = std.json.decode<Vec<tinker.native.Header>>(env("TINKER_HEADERS", "[]")) catch {
         std.json.Bad => fail .InvalidConfig,
     }

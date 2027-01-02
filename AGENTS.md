@@ -22,7 +22,8 @@ Tinker is an embeddable Blood harness, not an account service or a web server.
 - Use Hudger App's scoped agent grants. Keep endpoint keys, headers, and
   grants out of prompts, snapshots, test fixtures, and process arguments.
 - `target/tinker model` inspects the GPT-6 Luna / Responses defaults offline.
-  Keep `OPENAI_API_KEY` scoped to the exact OpenAI URLs in `native/config.blood`.
+  Scope ambient provider keys to their exact URLs in `native/config.blood`.
+  OpenRouter Chat requires an explicit `TINKER_MODEL`.
 - `plugin/` owns the [plugin SDK and protocol](docs/plugins.md).
   Keep standard I/O in `plugin-stdio/`, out of embedding app dependencies.
   The host in `native/` owns enablement, ordering, approval and event delivery.

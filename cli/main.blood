@@ -14,7 +14,7 @@ Tinker | agent harness
   deny, resolve, reject and cancel only record a decision. Use resume to continue.
 
 Default: gpt-6-luna on OpenAI Responses. Set OPENAI_API_KEY.
-OpenRouter Muse Ember: TINKER_URL=https://openrouter.ai/api/v1/chat/completions; OPENROUTER_API_KEY is used only there.
+OpenRouter Chat: TINKER_URL=https://openrouter.ai/api/v1/chat/completions; OPENROUTER_API_KEY is used only there. Set TINKER_MODEL/TINKER_MAX_TOKENS per model.
 1,050,000 context tokens: 922,000 input and 128,000 output. TINKER_MAX_TOKENS caps output.
 Override TINKER_MODEL, TINKER_URL (full endpoint), TINKER_API_KEY.
 TINKER_PROTOCOL: responses (default), chat, messages. TINKER_MODE: full (default), direct.

@@ -46,18 +46,20 @@ TINKER_PROTOCOL=chat TINKER_MODEL=your-local-model \
 
 `TINKER_API_KEY` takes precedence. Tinker uses `OPENAI_API_KEY` only for the two exact OpenAI URLs above and `OPENROUTER_API_KEY` only for the exact OpenRouter Chat URL, never as fallbacks for gateways or other providers. For Messages, set both `TINKER_MODEL` and `TINKER_URL`. Luna's optional Chat Completions mode uses `reasoning_effort: "none"` with tools. Responses keeps the provider's default reasoning behavior.
 
-For OpenRouter Muse Ember (`meta/muse-ember-1.1`), reasoning tokens count toward the output budget, so allow 8192. Set `OPENROUTER_API_KEY` in your environment; it is used only for the exact URL below, and `HTTP-Referer`/`X-Title` are not set by default — supply them via `TINKER_HEADERS` if wanted:
+For any model on the OpenRouter Chat route, set `TINKER_MODEL` to that model's id and `TINKER_MAX_TOKENS` to the output budget you want for it. Set `OPENROUTER_API_KEY` in your environment; it is used only for the exact URL below, and `HTTP-Referer`/`X-Title` are not set by default — supply them via `TINKER_HEADERS` if wanted:
 
 ```sh
 export OPENROUTER_API_KEY=...
 TINKER_URL=https://openrouter.ai/api/v1/chat/completions \
-TINKER_MODEL=meta/muse-ember-1.1 \
-TINKER_MAX_TOKENS=8192 \
+TINKER_MODEL=vendor/model \
+TINKER_MAX_TOKENS=2048 \
 TINKER_HEADERS='[{"name":"HTTP-Referer","value":"https://example.com"},{"name":"X-Title","value":"Tinker"}]' \
   target/tinker agent 'What is 12 times 15?'
 ```
 
-`target/tinker model` with the same `TINKER_URL`/`TINKER_MODEL` shows the selected Chat profile offline, without a key or a network call.
+Use any other model id and budget the same way on the same route — for example, `TINKER_MODEL=vendor/other-model` with `TINKER_MAX_TOKENS=4096`.
+
+`target/tinker model` with the same `TINKER_URL`/`TINKER_MODEL`/`TINKER_MAX_TOKENS` shows the selected Chat profile offline, without a key or a network call.
 
 `TINKER_HEADERS` is a JSON array of `{name,value}` overrides, useful for gateways. `TINKER_SYSTEM` sets instructions. `TINKER_MODE=direct` disables Code Mode and needs no Node installation. Full mode is the CLI default; the library defaults to `.Direct` until the host installs an engine.
 
