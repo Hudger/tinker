@@ -17,3 +17,47 @@ test "default endpoint is OpenAI Responses and ambient keys stay on the exact Op
         assert selected_model("https://gateway.test/v1/chat/completions/?deployment=custom")?.protocol == .Chat
     }
 }
+
+test "configurable Chat models on the OpenRouter route keep their configured budgets" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        assert (try selected_model(tinker.native.OPENROUTER_CHAT)) is .Err(.InvalidConfig)
+        assert (try endpoint_for(.Chat, tinker.native.OPENROUTER_CHAT)) is .Err(.InvalidConfig)
+    }
+    let vars = std.sys.EnvMap.empty().set("TINKER_MODEL", "vendor/model")?.set("TINKER_MAX_TOKENS", "1234")?
+    provide { std.sys.Env.Fixed(move vars) } {
+        let model = selected_model(tinker.native.OPENROUTER_CHAT)?
+        assert model == tinker.Model { protocol: .Chat, name: "vendor/model", max_tokens: 1234 }
+        assert model.limits().is_none()
+    }
+    let other = std.sys.EnvMap.empty().set("TINKER_MODEL", "vendor/other-model")?.set("TINKER_MAX_TOKENS", "77")?
+    provide { std.sys.Env.Fixed(move other) } {
+        let model = selected_model(tinker.native.OPENROUTER_CHAT)?
+        assert model == tinker.Model { protocol: .Chat, name: "vendor/other-model", max_tokens: 77 }
+        assert model.limits().is_none()
+    }
+}
+
+test "ambient OpenRouter key stays on the exact OpenRouter Chat route" {
+    let vars = std.sys.EnvMap.empty().set("OPENROUTER_API_KEY", "sentinel")?.set("TINKER_MODEL", "vendor/model")?
+    provide { std.sys.Env.Fixed(move vars) } {
+        let model = selected_model(tinker.native.OPENROUTER_CHAT)?
+        assert model.protocol == .Chat && model.name == "vendor/model"
+        let endpoint = endpoint_for(model.protocol, tinker.native.OPENROUTER_CHAT)?
+        assert endpoint.url == "https://openrouter.ai/api/v1/chat/completions"
+        assert endpoint.key == "sentinel"
+        assert tinker.native.Endpoint.openrouter("key").url == endpoint.url
+        assert tinker.native.Endpoint.openrouter("key").key == "key"
+        assert tinker.native.Endpoint.openrouter("key").headers.is_empty()
+        assert endpoint_for(.Chat, "https://openrouter.ai.example.org/api/v1/chat/completions")?.key.is_empty()
+        assert endpoint_for(.Chat, "https://gateway.test/v1/chat/completions")?.key.is_empty()
+        assert endpoint_for(.Chat, "https://openrouter.ai/api/v1/chat/completions/")?.key.is_empty()
+        assert (try endpoint_for(.Chat, "https://api.openai.com/v1/chat/completions")) is .Err(.InvalidConfig)
+    }
+}
+
+test "TINKER_API_KEY takes precedence over the scoped OpenRouter key" {
+    let vars = std.sys.EnvMap.empty().set("OPENROUTER_API_KEY", "sentinel")?.set("TINKER_API_KEY", "explicit")?
+    provide { std.sys.Env.Fixed(move vars) } {
+        assert endpoint_for(.Chat, tinker.native.OPENROUTER_CHAT)?.key == "explicit"
+    }
+}

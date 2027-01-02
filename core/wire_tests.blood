@@ -32,6 +32,19 @@ test "Chat overrides use Luna's function-calling fields only for Luna" {
     assert custom.get("max_tokens")?.as_u64() == .Some(128)
 }
 
+test "non-Luna Chat requests use max_tokens and replies ignore reasoning details" {
+    let model = Model { protocol: .Chat, name: "vendor/model", max_tokens: 1234 }
+    let body = request_body(model, "", [], [test_tool()])?
+    let root = std.json.Value.parse(body)?
+    assert root.get("model")?.as_str() == .Some("vendor/model")
+    assert root.get("max_tokens")?.as_u64() == .Some(1234)
+    assert root.get_view("max_completion_tokens").is_none()
+    assert root.get_view("reasoning_effort").is_none()
+
+    let reply_body = r#"{"choices":[{"message":{"role":"assistant","content":"Hello from the model","reasoning_details":[{"type":"reasoning.text","text":"thinking"}]},"finish_reason":"stop"}],"usage":{"prompt_tokens":23,"completion_tokens":41,"total_tokens":64}}"#
+    assert parse_reply(.Chat, reply_body)? == Reply { text: "Hello from the model", input_tokens: 23, output_tokens: 41 }
+}
+
 priv fn test_tool() -> Tool {
     Tool {
         name: "lookup",
