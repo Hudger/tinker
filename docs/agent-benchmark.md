@@ -7,11 +7,13 @@ find out what happened? We tested that sequence on Hudger App, Ironbark and
 Tinker. We also looked at what other products document about winning and
 scheduling a new job.
 
-The [measured estimate test](estimate-benchmark.md) starts with a saved
-work sheet and owner-approved rates. All 28 quantities matched the reference.
-Jobber documents a different starting point: a customer request. ServiceTitan
-describes turning a lead into a booked appointment. We have not tested
-customer contact or autonomous booking in our suite.
+The [intake benchmark](intake-benchmark.md) starts with a customer request.
+With the customer's permission, Tinker offered a time in a private web
+inbox and booked a 30-minute estimate call after confirmation. No dispatcher
+had to advance the request. We did not make a call, send a text or book
+field work. The separate [measured estimate test](estimate-benchmark.md)
+starts with a saved work sheet and owner-approved rates. All 28 quantities
+matched the reference.
 
 The separate [dispatch benchmark](dispatch-benchmark.md) covers crew
 recommendations and dispatcher review. Crew fit placed all 10 urgent
@@ -40,7 +42,7 @@ tested workflow does not perform this action.
 
 | Product | Intake | Outreach | Book | Quote | Dispatch | Brief | Review | Track |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Hudger + Ironbark + Tinker | Out | Out | Out | [Test](estimate-benchmark.md) | [Test](dispatch-benchmark.md) | Sim | Test | Test |
+| Hudger + Ironbark + Tinker | Part | Part | [Test: call](intake-benchmark.md) | [Test](estimate-benchmark.md) | [Test](dispatch-benchmark.md) | Sim | Test | Test |
 | Jobber [1][2][10] | Claim | Claim | Claim | Doc | ? | Beta | Doc | Part |
 | ServiceTitan [3][4] | ? | Doc | Doc | ? | Doc | ? | ? | Doc |
 | Housecall Pro [5] | Doc | ? | ? | ? | ? | ? | ? | Doc |
@@ -54,7 +56,7 @@ We did not operate competitors' accounts. Blank evidence is not a failed
 capability. We do not add the cells into a league table or infer market
 leadership from this sample.
 
-## What changed and how to reproduce it
+## Morning rounds: what changed and how to reproduce it
 
 We prioritized proactive review and decision tracking because they were
 missing between two already connected queues. An operator previously had
@@ -89,7 +91,7 @@ site keys and credentials in the output and checkpoint. These timings
 are individual local observations, not production latency estimates.
 
 To reproduce, build [Tinker](../README.md#start-here) including the CLI,
-use a committed Hudger App checkout through migration `0029` and build
+use a committed Hudger App checkout through migration `0030` and build
 Ironbark with `bun run check`. With the three repositories side by side:
 
 ```sh
@@ -112,10 +114,10 @@ does not establish overnight operation or delivery to a phone.
 
 ## Next comparisons
 
-1. **New lead to appointment.** With a consented test number and a test
-   calendar, measure time to first response, correct opt-out and human
-   takeover, and duplicate bookings under simultaneous requests. Require
-   a fresh capacity check before committing. No live outreach in this run.
+1. **Reach a test recipient outside the inbox.** Compare a consented
+   external channel against the [private-inbox baseline](intake-benchmark.md).
+   Check delivery failure, opt-out and takeover across channels before
+   comparing response times. Never reuse an inbox-only consent.
 2. **Dispatch at scale.** Extend the two-person cases to larger days.
    Compare entered travel allowances with measured trips, and test
    territory restrictions and shared equipment contention separately.

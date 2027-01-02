@@ -5,6 +5,8 @@ Tinker | agent harness
   tinker model
   tinker dispatch YYYY-MM-DD [--json]
   tinker estimate [--json] | estimate --stage VERSION
+  tinker intake [--json] | intake --advance VERSION
+  tinker intake serve SECONDS   (5–300, authorized inbox offers and confirmed calls)
   tinker rounds [--json] | rounds receipt VERSION SELECTION
   tinker rounds watch SECONDS   (60–3600, read-only, prints changed briefings)
   tinker rounds prepare SESSION
@@ -31,6 +33,8 @@ TINKER_SUITE=1 TINKER_DISPATCH=1: restricted read-only suite_dispatch; cannot mi
 dispatch needs Hudger Field operations + Crew fit and Ironbark Field desk only grants.
 TINKER_SUITE=1 TINKER_ESTIMATE=1: restricted suite_estimate; set TINKER_ESTIMATE_ID and TINKER_SCOPE_ID.
 Cannot mix rounds or dispatch. Add TINKER_HUDGER_WRITES=1 for approval-gated stage_measured_estimate.
+TINKER_INTAKE=1: restricted intake reader; TINKER_HUDGER_WRITES=1 enables approval-gated advance.
+Only intake serve with both flags authorizes unattended inbox offers and confirmed bookings.
 Add TINKER_ROUNDS=1 for a full-desk scan. Reports and receipts need no model.
 Rounds prepare uses the provider and pauses before staging. Use persistent SESSION approve KEY.
 With TINKER_HUDGER_WRITES=1, suite proposal staging requires approval and owner review in Hudger.
@@ -169,6 +173,40 @@ priv fn run(input: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         std.sys.Stdio.write_out("$HELP\n")?
         return
     }
+    if env("TINKER_INTAKE", "") == "1" || args[0] == "intake" {
+        if env("TINKER_SUITE", "") == "1" || env("TINKER_ROUNDS", "") == "1" ||
+           env("TINKER_DISPATCH", "") == "1" || env("TINKER_ESTIMATE", "") == "1" ||
+           !env("TINKER_FILES", "").is_empty() || !env("TINKER_ORIGIN", "").is_empty() ||
+           env("TINKER_WRITE", "") == "1" { fail tinker.Error.InvalidConfig }
+        if args[0] != "intake" && args[0] != "persistent" && args[0] != "agent" { fail tinker.Error.InvalidConfig }
+    }
+    if args[0] == "intake" {
+        let intake = tinker.native.Intake { endpoint: tinker.native.Endpoint { url: env("HUDGER_MCP_URL", "https://app.hudger.com/api/mcp"), key: env("HUDGER_AGENT_TOKEN", "") } }
+        if args.len() == 3 && args[1] == "serve" {
+            if env("TINKER_INTAKE", "") != "1" || env("TINKER_HUDGER_WRITES", "") != "1" { fail tinker.Error.InvalidConfig }
+            let seconds = std.num.parse_u64(args[2]) catch { std.Malformed { .. } | std.Overflow => fail tinker.Error.InvalidInput }
+            if seconds < 5 || seconds > 300 { fail tinker.Error.InvalidInput }
+            intake.writes = true
+            // One step at a time. A stale read, uncertain receipt or loss of
+            // authority terminates the runner rather than retrying a write.
+            let last = ""
+            loop {
+                let result = intake.serve_once()?
+                if result != last || result != r#"{"state":"idle"}"# { std.sys.Stdio.write_out("$result\n")? }
+                last = result
+                std.sys.Clock.sleep(std.time.millis(seconds.to_i64() * 1000))
+            }
+        }
+        if args.len() == 1 || (args.len() == 2 && args[1] == "--json") {
+            std.sys.Stdio.write_out("${intake.report()?}\n")?
+            return
+        }
+        if args.len() == 3 && args[1] == "--advance" {
+            std.sys.Stdio.write_out("${intake.advance(args[2])?}\n")?
+            return
+        }
+        fail tinker.Error.InvalidInput
+    }
     if args.len() == 1 && args[0] == "model" {
         let selected = selected_model(env("TINKER_URL", ""))?
         std.sys.Stdio.write_out("${std.json.encode(profile(selected))}\n")?
@@ -264,6 +302,17 @@ priv fn run(input: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
     let bin = std.path.parent(executable) catch { NotFound => fail tinker.Error.InvalidConfig }
     let engine = env("TINKER_ENGINE", std.path.join(bin, "../sandbox/run.mjs"))
     if mode == .Full && (!std.path.is_abs(engine) || !std.sys.Fs.exists(engine)?) { fail tinker.Error.InvalidConfig }
+    if env("TINKER_INTAKE", "") == "1" {
+        let intake = tinker.native.Intake { endpoint: tinker.native.Endpoint { url: env("HUDGER_MCP_URL", "https://app.hudger.com/api/mcp"), key: env("HUDGER_AGENT_TOKEN", "") }, writes: env("TINKER_HUDGER_WRITES", "") == "1" }
+        let plugin = intake.plugin()?
+        let routing: Vec<str> = ["intake", endpoint.url.clone(), intake.endpoint.url.clone(), intake.endpoint.key.clone()]
+        let route = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(routing))))
+        let definition = tinker.Definition { model, route, mode, plugins: [plugin], system: env("TINKER_SYSTEM", "You are a helpful assistant.") }
+        provide { tinker.native.Http(endpoint), tinker.Empty, tinker.native.CodeMode(engine), tinker.native.IntakeTools(intake) } {
+            invoke(args, store, definition, command)?
+        }
+        return
+    }
     if env("TINKER_ROUNDS", "") == "1" && env("TINKER_SUITE", "") != "1" { fail tinker.Error.InvalidConfig }
     if env("TINKER_DISPATCH", "") == "1" && env("TINKER_SUITE", "") != "1" { fail tinker.Error.InvalidConfig }
     if env("TINKER_ESTIMATE", "") == "1" && env("TINKER_SUITE", "") != "1" { fail tinker.Error.InvalidConfig }

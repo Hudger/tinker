@@ -11,7 +11,9 @@ const IB_VER = 'b'.repeat(64)
 const PROOF = 'c'.repeat(64)
 const HD_VER = 'd'.repeat(64)
 const ALT_VER = 'e'.repeat(64)
-const PROPOSAL_ID = 77
+// A short decimal substring like "77" occurs by chance in route hashes.
+// Keep the full leak assertion but use a distinctive safe integer marker.
+const PROPOSAL_ID = 718265341906475
 
 function makeMeasures(overrides = {}) {
   return {
