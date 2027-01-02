@@ -39,7 +39,7 @@ priv struct SuiteProposal { version: str, selection: str }
 @derive(Copy, std.Json)
 priv struct SuiteQueued { queued: u64 }
 
-pub struct Suite { hudger: Endpoint, ironbark: Endpoint, writes: bool = false }
+pub struct Suite { hudger: Endpoint, ironbark: Endpoint, writes: bool = false, rounds: bool = false }
 
 priv fn suite_url(url: str, production: str) -> bool {
     if url == production { return true }
@@ -61,6 +61,7 @@ pub fn Suite.validate(s: Suite) fails { tinker.Error } {
 
 pub fn Suite.plugin(s: Suite) -> tinker.Plugin fails { tinker.Error } {
     s.validate()?
+    if s.rounds { return tinker.Plugin { name: "suite", tools: rounds_tools(s.writes) } }
     let tools: Vec<tinker.Tool> = [tinker.Tool {
         name: "suite_brief", description: "Read operational signals, not notes. Links identify slots on the same verified property revision, not necessarily the same work. Start with {}. To compare later pages pass the two first-page versions and the desired next_offset for each desk. Zero means first page, next_offset zero means no more.",
         schema: r#"{"type":"object","properties":{"hudger_offset":{"type":"integer","minimum":0},"hudger_version":{"type":"string"},"ironbark_offset":{"type":"integer","minimum":0},"ironbark_version":{"type":"string"}},"additionalProperties":false}"#, approval: false,
@@ -153,6 +154,7 @@ priv fn suite_remote(endpoint: Endpoint, name: str, offset: u64 = 0, version: st
 pub layer SuiteTools(s: Suite): tinker.Extensions needs { tinker.Extensions, std.sys.Process } {
     fn invoke(job: tinker.Invocation) -> tinker.ToolResult fails { tinker.Error } {
         if job.plugin != "suite" { return tinker.Extensions.invoke(job)? }
+        if s.rounds { return rounds_call(s, job.call)? }
         if job.call.name == "propose_agent_work" {
             if !s.writes { fail .Unauthorized }
             let proposal = std.json.decode<SuiteProposal>(job.call.arguments) catch {

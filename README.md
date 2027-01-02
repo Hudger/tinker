@@ -8,6 +8,8 @@ Run an agent inside a [Blood](https://github.com/anomalyco/blood) application. G
 
 [Suite mode](docs/cli.md#restricted-suite-brief) compares Hudger work with Ironbark field signals at the same linked property. Tinker keeps the site keys local. A person can authorize staging a proposal, but only the owner can apply it in Hudger.
 
+[Morning rounds](docs/cli.md#morning-rounds) checks both queues for missed work, links to the exact rows and can track the owner's decision. Scans and receipt checks need no model. See [how we tested it](docs/agent-benchmark.md).
+
 [Try it offline](#start-here) · [Embed Tinker](docs/embedding.md) · [Write a plugin](docs/plugins.md) · [CLI guide](docs/cli.md) · [MIT license](LICENSE)
 
 ## Start here

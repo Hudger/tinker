@@ -105,6 +105,79 @@ With `TINKER_HUDGER_WRITES=1` as well, the suite additionally exposes `propose_a
 
 By default the MCP destinations are `https://app.hudger.com/api/mcp` and `https://ironbark.hudger.com/api/mcp`. `HUDGER_MCP_URL` and `IRONBARK_MCP_URL` may instead each specify a distinct `http://127.0.0.1:PORT/api/mcp` for local fixtures. Other destinations and redirects are rejected. Credentials are read from the environment, not passed as process arguments or put in the model prompt. The persistent definition is bound to both endpoints and grants; changing either requires a new session. As with other Tinker sessions, protect the checkpoint directory because it contains the conversation and minimized results.
 
+### Morning rounds
+
+Use the two **desk-only** grants above. Set them in a private environment,
+not on the command line. Start with read-only access. Neither a provider
+key nor a model is needed for these commands:
+
+```sh
+export TINKER_SUITE=1 TINKER_ROUNDS=1
+target/tinker rounds
+target/tinker rounds --json
+target/tinker rounds watch 900
+```
+
+The first command prints links to signed-in web pages. Each link pins the
+desk version, page and row. If the desk changed, run rounds again instead
+of looking up the old slot. JSON includes counts and both versions, not
+links, names, notes, credentials or site keys.
+
+For a morning briefing, schedule the first command with a private local
+scheduler while the grants are valid. For a shift, `watch` runs immediately,
+then waits 60–3,600 seconds after each scan. It prints only changed briefings
+to standard output. Keep output private. Stop with Ctrl+C. Watch exits on a
+failed scan, including revocation or expiry. It never renews the 24-hour
+grants, sends messages, invokes a model or stages work.
+
+Every scan uses 24-row pages and rechecks both first pages before publishing.
+The Denver date must agree. A changed version, invalid page or more than
+2,400 signals on either desk stops the report. The two services do not share
+a transaction. Tinker matches only exact nonempty site keys locally, counts
+all matches, then shows up to five office priorities and five unmatched field
+signals. It ranks urgent work on both sides first, then urgent office work,
+office work at an urgent field site, other matches and remaining office work.
+Investigate an unmatched field signal before creating work: an existing job
+may be unlinked, on a different site revision or outside the desk.
+
+**Optional preparation uses a model.** Choose a tool-capable
+[provider and model](#other-models-and-endpoints). Issue a Hudger desk
+grant with staging allowed. To follow decisions, separately opt into
+review counts at issuance. Use a fresh session name for each new briefing:
+
+```sh
+export TINKER_MODE=direct TINKER_HUDGER_WRITES=1
+target/tinker rounds prepare morning01
+# Inspect the tool and arguments. Use the returned key only if you agree.
+target/tinker persistent morning01 approve "$KEY"
+# Or: target/tinker persistent morning01 deny "$KEY"
+```
+
+Rounds replaces `suite_brief` with `suite_rounds({})` and adds
+`get_agent_work_status`. Preparation asks the model for the first priority.
+Check its actual choice before approving. In rounds mode,
+`propose_agent_work` requires the Hudger `version`, `ironbark_version`
+and `selection` (one to five distinct **office** priority slots). Tinker
+rescans both desks after approval, refuses changed versions or slots outside
+the priorities and forwards only the Hudger version and selection. Hudger
+checks the grant and version again when staging. The owner still decides in
+**Agent desk → Pending**. No action here applies a proposal or books a job.
+
+With receipt consent, use the **original** Hudger version and exact ordered
+selection from that approved tool call, not a new report:
+
+```sh
+target/tinker rounds receipt "$VERSION" "$SELECTION"
+# Example: {"queued":2,"pending":1,"approved":0,"dismissed":0,"stale":1}
+```
+
+This read contacts only Hudger and does not use a model. The four decision
+counts must add up to the original batch size. A different grant cannot
+read the batch, even for the same owner. Approval confirms an office edit,
+not field completion. If a receipt is unavailable, check Pending and History
+instead of repeating the write. See the [workflow benchmark](agent-benchmark.md)
+for the test case and limits.
+
 ## Stop, approve, recover
 
 A persistent run returns the answer or a JSON status. At an approval pause, review the exact `tool` and `arguments`. Set `KEY` to the returned `key`, not the model’s call ID. Choose the operation that matches the current state:
