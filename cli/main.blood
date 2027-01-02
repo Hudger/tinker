@@ -4,6 +4,7 @@ priv const HELP: str = """
 Tinker | agent harness
   tinker model
   tinker dispatch YYYY-MM-DD [--json]
+  tinker estimate [--json] | estimate --stage VERSION
   tinker rounds [--json] | rounds receipt VERSION SELECTION
   tinker rounds watch SECONDS   (60–3600, read-only, prints changed briefings)
   tinker rounds prepare SESSION
@@ -28,6 +29,8 @@ HUDGER_AGENT_TOKEN (read-only by default), TINKER_HUDGER_WRITES=1. Mutations req
 TINKER_SUITE=1: restricted suite_brief; requires HUDGER_AGENT_TOKEN and IRONBARK_AGENT_TOKEN.
 TINKER_SUITE=1 TINKER_DISPATCH=1: restricted read-only suite_dispatch; cannot mix rounds or writes.
 dispatch needs Hudger Field operations + Crew fit and Ironbark Field desk only grants.
+TINKER_SUITE=1 TINKER_ESTIMATE=1: restricted suite_estimate; set TINKER_ESTIMATE_ID and TINKER_SCOPE_ID.
+Cannot mix rounds or dispatch. Add TINKER_HUDGER_WRITES=1 for approval-gated stage_measured_estimate.
 Add TINKER_ROUNDS=1 for a full-desk scan. Reports and receipts need no model.
 Rounds prepare uses the provider and pauses before staging. Use persistent SESSION approve KEY.
 With TINKER_HUDGER_WRITES=1, suite proposal staging requires approval and owner review in Hudger.
@@ -137,6 +140,17 @@ priv fn invoke(args: Vec<str>, p: tinker.native.Persistent, d: tinker.Definition
     show(a)?
 }
 
+priv fn parse_estimate_id(raw: str) -> u64 fails { tinker.Error } {
+    if raw.is_empty() { fail .InvalidConfig }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < '0' || b > '9' { fail .InvalidConfig }
+    }
+    let id = std.num.parse_u64(raw) catch { std.Malformed { .. } | std.Overflow => fail .InvalidConfig }
+    if !tinker.native.valid_estimate_id(id) || std.text.show(id) != raw { fail .InvalidConfig }
+    id
+}
+
 priv fn suite_config() -> tinker.native.Suite needs { std.sys.Env } {
     tinker.native.Suite {
         hudger: tinker.native.Endpoint { url: env("HUDGER_MCP_URL", "https://app.hudger.com/api/mcp"), key: env("HUDGER_AGENT_TOKEN", "") },
@@ -144,6 +158,7 @@ priv fn suite_config() -> tinker.native.Suite needs { std.sys.Env } {
         writes: env("TINKER_HUDGER_WRITES", "") == "1",
         rounds: env("TINKER_ROUNDS", "") == "1",
         dispatch: env("TINKER_DISPATCH", "") == "1",
+        estimate: env("TINKER_ESTIMATE", "") == "1",
     }
 }
 
@@ -165,6 +180,22 @@ priv fn run(input: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         suite.dispatch = true
         std.sys.Stdio.write_out("${suite.dispatch_report(args[1], args.len() == 3)?}\n")?
         return
+    }
+    if args[0] == "estimate" {
+        let suite = suite_config()
+        suite.estimate = true
+        if suite.rounds || suite.dispatch { fail tinker.Error.InvalidConfig }
+        suite.estimate_id = parse_estimate_id(env("TINKER_ESTIMATE_ID", ""))?
+        suite.scope_id = env("TINKER_SCOPE_ID", "")
+        if args.len() == 1 || (args.len() == 2 && args[1] == "--json") {
+            std.sys.Stdio.write_out("${suite.estimate_report(args.len() == 2)?}\n")?
+            return
+        }
+        if args.len() == 3 && args[1] == "--stage" {
+            std.sys.Stdio.write_out("${suite.estimate_stage(args[2])?}\n")?
+            return
+        }
+        fail tinker.Error.InvalidInput
     }
     if args[0] == "rounds" {
         let suite = suite_config()
@@ -235,10 +266,21 @@ priv fn run(input: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
     if mode == .Full && (!std.path.is_abs(engine) || !std.sys.Fs.exists(engine)?) { fail tinker.Error.InvalidConfig }
     if env("TINKER_ROUNDS", "") == "1" && env("TINKER_SUITE", "") != "1" { fail tinker.Error.InvalidConfig }
     if env("TINKER_DISPATCH", "") == "1" && env("TINKER_SUITE", "") != "1" { fail tinker.Error.InvalidConfig }
+    if env("TINKER_ESTIMATE", "") == "1" && env("TINKER_SUITE", "") != "1" { fail tinker.Error.InvalidConfig }
     if env("TINKER_SUITE", "") == "1" {
         let suite = suite_config()
+        if suite.estimate {
+            if suite.rounds || suite.dispatch { fail tinker.Error.InvalidConfig }
+            suite.estimate_id = parse_estimate_id(env("TINKER_ESTIMATE_ID", ""))?
+            suite.scope_id = env("TINKER_SCOPE_ID", "")
+        }
         let plugin = suite.plugin()?
         let routing: Vec<str> = [endpoint.url.clone(), suite.hudger.url.clone(), suite.hudger.key.clone(), suite.ironbark.url.clone(), suite.ironbark.key.clone()]
+        if suite.estimate {
+            routing.push("estimate")
+            routing.push(std.text.show(suite.estimate_id))
+            routing.push(suite.scope_id.clone())
+        }
         let route = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(routing))))
         let definition = tinker.Definition {
             model, route, mode, plugins: [plugin], system: env("TINKER_SYSTEM", "You are a helpful assistant."),

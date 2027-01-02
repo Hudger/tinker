@@ -1,0 +1,142 @@
+namespace tinker.native
+
+priv fn hex_char(c: str) -> str {
+    let out = ""
+    for _ in 0..64 { out.push(c) }
+    out
+}
+
+test "estimate target id and scope validators enforce strict formats" {
+    assert valid_estimate_id(1)
+    assert valid_estimate_id(9007199254740991)
+    assert !valid_estimate_id(0)
+    assert !valid_estimate_id(9007199254740992)
+
+    assert valid_scope_id("01234567-89ab-cdef-0123-456789abcdef")
+    assert !valid_scope_id("01234567-89AB-cdef-0123-456789abcdef")
+    assert !valid_scope_id("0123456789abcdef0123456789abcdef")
+    assert !valid_scope_id("01234567-89ab-cdef-0123-456789abcde")
+    assert !valid_scope_id("01234567-89ab-cdef-0123-456789abcdef0")
+    assert !valid_scope_id("01234567-89ab-cdef-0123-456789abcdeg")
+
+    assert valid_canonical_positive("1")
+    assert valid_canonical_positive("42")
+    assert valid_canonical_positive("9007199254740991")
+    assert !valid_canonical_positive("")
+    assert !valid_canonical_positive("0")
+    assert !valid_canonical_positive("01")
+    assert !valid_canonical_positive("+1")
+    assert !valid_canonical_positive("-1")
+    assert !valid_canonical_positive("1a")
+}
+
+test "estimate milli rounding is exact half-up without overflow" {
+    assert round_milli_cents(2000, 15000)? == 30000
+    assert round_milli_cents(1500, 101)? == 152
+    assert round_milli_cents(1, 500)? == 1
+    assert round_milli_cents(1, 499)? == 0
+    assert round_milli_cents(2500, 1234)? == 3085
+    assert round_milli_cents(999999999, 100)? == 100000000
+    assert round_milli_cents(1000, std.u64.MAX)? == std.u64.MAX
+    assert (try round_milli_cents(2000, std.u64.MAX)) is .Err(.InvalidReply)
+}
+
+test "estimate measures preserve key order and enforce schema invariants" {
+    let scope = "01234567-89ab-cdef-0123-456789abcdef"
+    let site_key = hex_char("a")
+    let version = hex_char("b")
+    let proof = hex_char("c")
+    let raw = "{\"scope\":\"$scope\",\"site_key\":\"$site_key\",\"version\":\"$version\",\"issuer\":\"42\",\"proof\":\"$proof\",\"items\":[{\"metric\":\"tree\",\"quantity_milli\":2000,\"count\":2},{\"metric\":\"turf_sqft\",\"quantity_milli\":1500,\"count\":1}],\"unmeasured\":1,\"unsupported\":0}"
+    let parsed = std.json.Value.parse(raw)?
+    let (measures, evidence) = validate_measures(parsed, scope)?
+    assert evidence == raw
+    assert measures.items.len() == 2
+
+    // Unknown field rejected
+    let extra = "{\"scope\":\"$scope\",\"site_key\":\"$site_key\",\"version\":\"$version\",\"issuer\":\"42\",\"proof\":\"$proof\",\"items\":[{\"metric\":\"tree\",\"quantity_milli\":1000,\"count\":1}],\"unmeasured\":0,\"unsupported\":0,\"note\":\"secret\"}"
+    let p_extra = std.json.Value.parse(extra)?
+    assert (try validate_measures(p_extra, scope)) is .Err(.InvalidReply)
+
+    // Wrong scope rejected
+    assert (try validate_measures(parsed, "ffffffff-89ab-cdef-0123-456789abcdef")) is .Err(.InvalidReply)
+
+    // Non-1000-milli tree rejected
+    let bad_tree = "{\"scope\":\"$scope\",\"site_key\":\"$site_key\",\"version\":\"$version\",\"issuer\":\"42\",\"proof\":\"$proof\",\"items\":[{\"metric\":\"tree\",\"quantity_milli\":1500,\"count\":2}],\"unmeasured\":0,\"unsupported\":0}"
+    let p_tree = std.json.Value.parse(bad_tree)?
+    assert (try validate_measures(p_tree, scope)) is .Err(.InvalidReply)
+
+    // Duplicate metric rejected
+    let dup = "{\"scope\":\"$scope\",\"site_key\":\"$site_key\",\"version\":\"$version\",\"issuer\":\"42\",\"proof\":\"$proof\",\"items\":[{\"metric\":\"path_ft\",\"quantity_milli\":1000,\"count\":1},{\"metric\":\"path_ft\",\"quantity_milli\":2000,\"count\":1}],\"unmeasured\":0,\"unsupported\":0}"
+    let p_dup = std.json.Value.parse(dup)?
+    assert (try validate_measures(p_dup, scope)) is .Err(.InvalidReply)
+
+    // Zero total entries rejected
+    let zero = "{\"scope\":\"$scope\",\"site_key\":\"$site_key\",\"version\":\"$version\",\"issuer\":\"42\",\"proof\":\"$proof\",\"items\":[],\"unmeasured\":0,\"unsupported\":0}"
+    let p_zero = std.json.Value.parse(zero)?
+    assert (try validate_measures(p_zero, scope)) is .Err(.InvalidReply)
+
+    // 501 total entries rejected
+    let over = "{\"scope\":\"$scope\",\"site_key\":\"$site_key\",\"version\":\"$version\",\"issuer\":\"42\",\"proof\":\"$proof\",\"items\":[{\"metric\":\"tree\",\"quantity_milli\":500000,\"count\":500}],\"unmeasured\":1,\"unsupported\":0}"
+    let p_over = std.json.Value.parse(over)?
+    assert (try validate_measures(p_over, scope)) is .Err(.InvalidReply)
+
+    // Quantity over 999999999 rejected
+    let big_q = "{\"scope\":\"$scope\",\"site_key\":\"$site_key\",\"version\":\"$version\",\"issuer\":\"42\",\"proof\":\"$proof\",\"items\":[{\"metric\":\"turf_sqft\",\"quantity_milli\":1000000000,\"count\":1}],\"unmeasured\":0,\"unsupported\":0}"
+    let p_big_q = std.json.Value.parse(big_q)?
+    assert (try validate_measures(p_big_q, scope)) is .Err(.InvalidReply)
+
+    // Non-canonical float integer rejected
+    let flt = "{\"scope\":\"$scope\",\"site_key\":\"$site_key\",\"version\":\"$version\",\"issuer\":\"42\",\"proof\":\"$proof\",\"items\":[{\"metric\":\"turf_sqft\",\"quantity_milli\":1000.0,\"count\":1}],\"unmeasured\":0,\"unsupported\":0}"
+    let p_flt = std.json.Value.parse(flt)?
+    assert (try validate_measures(p_flt, scope)) is .Err(.InvalidReply)
+
+    // Reversed key order stays exact
+    let rev = "{\"unsupported\":0,\"unmeasured\":1,\"items\":[],\"proof\":\"$proof\",\"issuer\":\"42\",\"version\":\"$version\",\"site_key\":\"$site_key\",\"scope\":\"$scope\"}"
+    let p_rev = std.json.Value.parse(rev)?
+    let (_, rev_ev) = validate_measures(p_rev, scope)?
+    assert rev_ev == rev
+}
+
+test "estimate preview validates pricing totals and minimizes output" {
+    let scope = "01234567-89ab-cdef-0123-456789abcdef"
+    let site_key = hex_char("a")
+    let ib_ver = hex_char("b")
+    let proof = hex_char("c")
+    let hd_ver = hex_char("d")
+    let raw_m = "{\"scope\":\"$scope\",\"site_key\":\"$site_key\",\"version\":\"$ib_ver\",\"issuer\":\"42\",\"proof\":\"$proof\",\"items\":[{\"metric\":\"tree\",\"quantity_milli\":2000,\"count\":2},{\"metric\":\"turf_sqft\",\"quantity_milli\":1500,\"count\":1}],\"unmeasured\":1,\"unsupported\":2}"
+    let pm = std.json.Value.parse(raw_m)?
+    let (measures, _) = validate_measures(pm, scope)?
+
+    let raw_p = "{\"version\":\"$hd_ver\",\"rows\":[{\"metric\":\"tree\",\"quantity_milli\":2000,\"count\":2,\"reason\":\"priced\",\"unit_cents\":15000,\"amount_cents\":30000},{\"metric\":\"turf_sqft\",\"quantity_milli\":1500,\"count\":1,\"reason\":\"no_rate\",\"unit_cents\":0,\"amount_cents\":0}],\"unmeasured\":1,\"unsupported\":2,\"subtotal\":30000,\"discount\":5000,\"tax\":2000,\"total\":27000}"
+    let pp = std.json.Value.parse(raw_p)?
+    let (preview, priced) = validate_preview(measures, pp)?
+    assert priced == 1
+    let min = std.json.encode(estimate_minimize(preview))
+    assert min.contains("\"version\":\"$hd_ver\"")
+    assert min.contains("\"metric\":\"tree\"")
+    assert min.contains("\"reason\":\"no_rate\"")
+    assert !min.contains("unit_cents")
+    assert !min.contains("amount_cents")
+    assert !min.contains("subtotal")
+    assert !min.contains("total")
+    assert !min.contains("site_key")
+    assert !min.contains("proof")
+    assert !min.contains("issuer")
+    assert !min.contains("scope")
+    assert !min.contains("estimate")
+
+    // Held no_rate with nonzero unit_cents rejected
+    let bad_nr = "{\"version\":\"$hd_ver\",\"rows\":[{\"metric\":\"tree\",\"quantity_milli\":2000,\"count\":2,\"reason\":\"priced\",\"unit_cents\":15000,\"amount_cents\":30000},{\"metric\":\"turf_sqft\",\"quantity_milli\":1500,\"count\":1,\"reason\":\"no_rate\",\"unit_cents\":100,\"amount_cents\":0}],\"unmeasured\":1,\"unsupported\":2,\"subtotal\":30000,\"discount\":5000,\"tax\":2000,\"total\":27000}"
+    let p_nr = std.json.Value.parse(bad_nr)?
+    assert (try validate_preview(measures, p_nr)) is .Err(.InvalidReply)
+
+    // Wrong total rejected
+    let bad_tot = "{\"version\":\"$hd_ver\",\"rows\":[{\"metric\":\"tree\",\"quantity_milli\":2000,\"count\":2,\"reason\":\"priced\",\"unit_cents\":15000,\"amount_cents\":30000},{\"metric\":\"turf_sqft\",\"quantity_milli\":1500,\"count\":1,\"reason\":\"no_rate\",\"unit_cents\":0,\"amount_cents\":0}],\"unmeasured\":1,\"unsupported\":2,\"subtotal\":30000,\"discount\":5000,\"tax\":2000,\"total\":27001}"
+    let p_tot = std.json.Value.parse(bad_tot)?
+    assert (try validate_preview(measures, p_tot)) is .Err(.InvalidReply)
+
+    // Extra field like name/cost rejected
+    let bad_extra = "{\"version\":\"$hd_ver\",\"rows\":[{\"metric\":\"tree\",\"quantity_milli\":2000,\"count\":2,\"reason\":\"priced\",\"unit_cents\":15000,\"amount_cents\":30000,\"name\":\"Oak\"},{\"metric\":\"turf_sqft\",\"quantity_milli\":1500,\"count\":1,\"reason\":\"no_rate\",\"unit_cents\":0,\"amount_cents\":0}],\"unmeasured\":1,\"unsupported\":2,\"subtotal\":30000,\"discount\":5000,\"tax\":2000,\"total\":27000}"
+    let p_extra = std.json.Value.parse(bad_extra)?
+    assert (try validate_preview(measures, p_extra)) is .Err(.InvalidReply)
+}

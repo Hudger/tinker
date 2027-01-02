@@ -122,6 +122,57 @@ Dispatch rejects `TINKER_ROUNDS=1` or `TINKER_HUDGER_WRITES=1` instead of
 mixing tools or approvals. Do not treat linked priority as an instruction to
 change work.
 
+### Measured estimate
+
+`tinker estimate [--json]` reads Ironbark inventory measurements and previews
+pricing on one empty Hudger draft without invoking a model. Set
+`HUDGER_AGENT_TOKEN` (measured-preparation-only grant),
+`IRONBARK_AGENT_TOKEN` (inventory read grant), `TINKER_ESTIMATE_ID` (positive
+canonical draft ID), and `TINKER_SCOPE_ID` (lowercase UUID). The target pair is
+chosen locally by the host and is never a model input. Standard suite endpoint
+overrides (`HUDGER_MCP_URL`, `IRONBARK_MCP_URL`) apply.
+
+Tinker validates Ironbark's `get_estimate_measures` reply strictly (1–500 total
+entries across measured counts, `unmeasured`, and `unsupported`; unique metric
+codes from `tree`, `turf_sqft`, `bed_sqft`, `path_ft`, `boundary_ft`;
+`tree` at `1000` milli per record; `quantity_milli` in `1..999999999`; exact
+scope match; lowercase 64-hex `site_key`, `version`, and `proof`; canonical
+positive `issuer`; no unknown fields) and forwards the exact JSON object string
+as `evidence` to Hudger's `preview_measured_estimate`. It then validates that
+Hudger rows match every metric, count, and quantity, that `priced` amounts use
+exact half-up milli-unit rounding, that held `no_rate` rows have zero rate and
+amount, that `subtotal - discount + tax == total` with no overflow or unknown
+fields, and that no partial result is emitted on failure.
+
+`tinker estimate --json` outputs only `{version, rows:[{metric, quantity_milli,
+count, reason}], unmeasured, unsupported}` with no IDs, keys, proof, money,
+rates, notes, or links. Human plain output includes formatted prices, totals,
+held `no_rate` reasons, and the preview `version` for staging.
+
+To stage with explicit human approval (no provider needed):
+
+```sh
+target/tinker estimate --stage "$VERSION"
+```
+
+`--stage` checks that the Hudger grant exposes `stage_measured_estimate`,
+re-reads both Ironbark measures and the Hudger preview live, confirms the
+preview version still matches `VERSION` and has at least one `priced` row,
+stages once with no auto-retry, validates `{proposal}`, and prints an
+authenticated review link (`/estimates/measured?id=ID&proposal=N`) without
+secrets.
+
+For a model, set `TINKER_SUITE=1 TINKER_ESTIMATE=1`. The only exposed tool is
+`suite_estimate({})`, returning the minimized JSON above. Adding
+`TINKER_HUDGER_WRITES=1` also exposes approval-gated
+`stage_measured_estimate({"version":"..."})`, which re-previews both services
+live on approval/resume, checks the version and at least one priced row, and
+returns only `{"queued":1}`. Estimate mode rejects `TINKER_ROUNDS=1` and
+`TINKER_DISPATCH=1`, binds `TINKER_ESTIMATE_ID`, `TINKER_SCOPE_ID`, endpoints,
+and grants into the checkpoint route hash, never writes drafts or issues
+estimates, and enters `NeedsResolution` without replay on an uncertain staging
+reply.
+
 ### Restricted suite brief
 
 Set `TINKER_SUITE=1`, `HUDGER_AGENT_TOKEN` (24-hour **Agent desk only** grant) and `IRONBARK_AGENT_TOKEN` (24-hour **Field desk only** grant) to use `suite_brief`. Start with `{}`. It calls both authenticated desks, validates their structured replies, and sends the model only minimized rows and matching slot links. A match means the same workspace, property and revision, not the same task. Site keys and raw MCP replies are not included. The regular file, network, Hudger and installed-plugin tools are not exposed in suite mode.
