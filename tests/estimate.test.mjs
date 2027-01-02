@@ -303,6 +303,13 @@ test('malicious or conflicting Ironbark and Hudger replies fail closed with no p
     ['ib-qty-overflow', { ibMutate: d => ({ ...d, items: [{ metric: 'turf_sqft', quantity_milli: 1000000000, count: 1 }] }) }],
     ['ib-float-int', { rawIbBody: JSON.stringify({ jsonrpc: '2.0', id: 1, result: { structuredContent: {} } }).replace('{}', `{"scope":"${SCOPE}","site_key":"${SITE_KEY}","version":"${IB_VER}","issuer":"1","proof":"${PROOF}","items":[{"metric":"turf_sqft","quantity_milli":1000.0,"count":1}],"unmeasured":0,"unsupported":0}`) }],
     ['hd-rounding-off-by-1', { hdMutate: d => { d.rows[1].amount_cents = 151; d.subtotal = 30151; d.total = 27163; return d } }],
+    ['hd-priced-without-rate', { hdMutate: d => { d.rows[2].reason = 'priced'; return d } }],
+    ['hd-tax-over-net', { hdMutate: d => ({ ...d, tax: 25153, total: 50305 }) }],
+    ['hd-over-ceiling', { hdMutate: d => {
+      d.rows[0].unit_cents=50000000000
+      d.rows[0].amount_cents=100000000000
+      return {...d, subtotal:100000000152, discount:0, tax:0, total:100000000152}
+    } }],
     ['hd-no-rate-unit-nonzero', { hdMutate: d => { d.rows[2].unit_cents = 50; return d } }],
     ['hd-no-rate-amt-nonzero', { hdMutate: d => { d.rows[2].amount_cents = 50; d.subtotal = 30202; d.total = 27214; return d } }],
     ['hd-bad-subtotal', { hdMutate: d => ({ ...d, subtotal: 30153 }) }],

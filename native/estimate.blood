@@ -85,7 +85,8 @@ priv struct CheckedEstimate {
 priv const ESTIMATE_MAX_SAFE: u64 = 9007199254740991
 priv const ESTIMATE_MAX_ENTRIES: u64 = 500
 priv const ESTIMATE_MAX_QTY_MILLI: u64 = 999999999
-priv const ESTIMATE_MAX_EVIDENCE_BYTES: u64 = 262144
+priv const ESTIMATE_MAX_EVIDENCE_BYTES: u64 = 4096
+priv const ESTIMATE_MAX_CENTS: u64 = 99999999999
 
 pub fn valid_estimate_id(id: u64) -> bool {
     id > 0 && id <= ESTIMATE_MAX_SAFE
@@ -172,7 +173,8 @@ priv fn validate_preview(measures: EstimateMeasures, data: std.json.Value) -> (E
     if !suite_hex(preview.version) ||
         preview.unmeasured != measures.unmeasured ||
         preview.unsupported != measures.unsupported ||
-        preview.rows.len() != measures.items.len() {
+        preview.rows.len() != measures.items.len() ||
+        preview.subtotal > ESTIMATE_MAX_CENTS || preview.total > ESTIMATE_MAX_CENTS {
         fail .InvalidReply
     }
     let seen: Set<str> = Set.new()
@@ -189,6 +191,7 @@ priv fn validate_preview(measures: EstimateMeasures, data: std.json.Value) -> (E
         }
         if !matched { fail .InvalidReply }
         if row.reason == "priced" {
+            if row.unit_cents == 0 || row.unit_cents > ESTIMATE_MAX_CENTS || row.amount_cents == 0 { fail .InvalidReply }
             let expected = round_milli_cents(row.quantity_milli, row.unit_cents)?
             if row.amount_cents != expected { fail .InvalidReply }
             expected_subtotal = std.u64.checked_add(expected_subtotal, row.amount_cents) catch { std.Overflow => fail .InvalidReply }
@@ -202,7 +205,7 @@ priv fn validate_preview(measures: EstimateMeasures, data: std.json.Value) -> (E
     if preview.subtotal != expected_subtotal { fail .InvalidReply }
     if preview.discount > preview.subtotal { fail .InvalidReply }
     let after_discount = std.u64.checked_sub(preview.subtotal, preview.discount) catch { std.Overflow => fail .InvalidReply }
-    if after_discount == 0 && preview.tax != 0 { fail .InvalidReply }
+    if preview.tax > after_discount { fail .InvalidReply }
     let expected_total = std.u64.checked_add(after_discount, preview.tax) catch { std.Overflow => fail .InvalidReply }
     if preview.total != expected_total { fail .InvalidReply }
     (preview, priced_count)

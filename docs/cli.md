@@ -130,7 +130,9 @@ pricing on one empty Hudger draft without invoking a model. Set
 `IRONBARK_AGENT_TOKEN` (inventory read grant), `TINKER_ESTIMATE_ID` (positive
 canonical draft ID), and `TINKER_SCOPE_ID` (lowercase UUID). The target pair is
 chosen locally by the host and is never a model input. Standard suite endpoint
-overrides (`HUDGER_MCP_URL`, `IRONBARK_MCP_URL`) apply.
+overrides (`HUDGER_MCP_URL`, `IRONBARK_MCP_URL`) apply. To find the work
+sheet ID, use `sites_scopes({})` in a trusted Ironbark client and select
+the matching label and property locally. Do not send that list to the model.
 
 Tinker validates Ironbark's `get_estimate_measures` reply strictly (1–500 total
 entries across measured counts, `unmeasured`, and `unsupported`; unique metric
@@ -140,7 +142,8 @@ scope match; lowercase 64-hex `site_key`, `version`, and `proof`; canonical
 positive `issuer`; no unknown fields) and forwards the exact JSON object string
 as `evidence` to Hudger's `preview_measured_estimate`. It then validates that
 Hudger rows match every metric, count, and quantity, that `priced` amounts use
-exact half-up milli-unit rounding, that held `no_rate` rows have zero rate and
+positive rates and exact half-up milli-unit rounding, that prices and totals
+stay within Hudger's limits, that held `no_rate` rows have zero rate and
 amount, that `subtotal - discount + tax == total` with no overflow or unknown
 fields, and that no partial result is emitted on failure.
 
